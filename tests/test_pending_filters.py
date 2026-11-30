@@ -24,3 +24,12 @@ def test_filterable_rows_expose_status_membership_and_visible_counts():
     assert 'id="visibleOrderCount"' in TEMPLATE
     assert 'id="visibleItemCount"' in TEMPLATE
     assert "initializePendingFilters();" in TEMPLATE
+
+
+def test_item_filter_recalculates_quantity_cost_and_vendor_quantity():
+    assert 'data-booked-qty=' in TEMPLATE
+    assert 'data-unbooked-qty=' in TEMPLATE
+    assert 'data-filtered-quantity' in TEMPLATE
+    assert 'data-filtered-total' in TEMPLATE
+    assert "const filteredQuantity = bookedQuantity + unbookedQuantity" in TEMPLATE
+    assert "addButton.dataset.quantity = String(filteredQuantity)" in TEMPLATE

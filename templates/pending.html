@@ -124,7 +124,7 @@
         </div>
         <div class="summary-list" style="padding:12px;">
           {% for item in pending_items %}
-          <div class="summary-row" data-booked="{{ 1 if item.statuses.get('Booked', 0) else 0 }}" data-unbooked="{{ 1 if item.statuses.get('Un-Booked', 0) else 0 }}" data-dispatched="{{ 1 if item.has_dispatched else 0 }}" data-undispatched="{{ 1 if item.has_undispatched else 0 }}">
+          <div class="summary-row" data-booked="{{ 1 if item.statuses.get('Booked', 0) else 0 }}" data-unbooked="{{ 1 if item.statuses.get('Un-Booked', 0) else 0 }}" data-booked-qty="{{ item.statuses.get('Booked', 0)|int }}" data-unbooked-qty="{{ item.statuses.get('Un-Booked', 0)|int }}" data-unit-cost="{{ item.unit_cost }}" data-dispatched="{{ 1 if item.has_dispatched else 0 }}" data-undispatched="{{ 1 if item.has_undispatched else 0 }}">
             <div class="summary-thumb">
               {% if item.item_image %}<img src="{{ item.item_image }}" alt="">{% else %}📦{% endif %}
             </div>
@@ -132,16 +132,16 @@
               <div class="summary-title">{{ item.item_title }}</div>
               <div class="summary-meta">
                 {% for status, qty in item.statuses.items() %}
-                <span>{{ status }}: {{ qty }}</span>
+                <span data-item-status="{{ status }}">{{ status }}: {{ qty }}</span>
                 {% endfor %}
               </div>
               <div class="summary-pricing">
                 <span>Price: PKR {{ item.unit_price|format_number }}</span>
                 <span>Cost: PKR {{ item.unit_cost|format_number }}</span>
-                <span>Total: PKR {{ item.total_cost|format_number }}</span>
+                <span data-filtered-total>Total: PKR {{ item.total_cost|format_number }}</span>
               </div>
             </div>
-            <div class="summary-qty">{{ item.quantity }}</div>
+            <div class="summary-qty" data-filtered-quantity>{{ item.quantity }}</div>
             <button
               class="quick-add-btn"
               type="button"
@@ -328,8 +328,20 @@
     });
     let visibleItems = 0;
     document.querySelectorAll('.summary-row[data-booked]').forEach((row) => {
-      const visible = (state.bookedItems && row.dataset.booked === '1') ||
-        (state.unbookedItems && row.dataset.unbooked === '1');
+      const bookedQuantity = state.bookedItems ? Number(row.dataset.bookedQty || 0) : 0;
+      const unbookedQuantity = state.unbookedItems ? Number(row.dataset.unbookedQty || 0) : 0;
+      const filteredQuantity = bookedQuantity + unbookedQuantity;
+      const quantity = row.querySelector('[data-filtered-quantity]');
+      const total = row.querySelector('[data-filtered-total]');
+      const addButton = row.querySelector('.quick-add-btn');
+      if (quantity) quantity.textContent = String(filteredQuantity);
+      if (total) total.textContent = `Total: PKR ${formatPendingMoney(filteredQuantity * Number(row.dataset.unitCost || 0))}`;
+      if (addButton) addButton.dataset.quantity = String(filteredQuantity);
+      const bookedMeta = row.querySelector('[data-item-status="Booked"]');
+      const unbookedMeta = row.querySelector('[data-item-status="Un-Booked"]');
+      if (bookedMeta) bookedMeta.hidden = !state.bookedItems;
+      if (unbookedMeta) unbookedMeta.hidden = !state.unbookedItems;
+      const visible = filteredQuantity > 0;
       const dispatchVisible = state.dispatchedItems || row.dataset.dispatched !== '1' || row.dataset.undispatched === '1';
       row.hidden = !(visible && dispatchVisible);
       if (visible && dispatchVisible) visibleItems += 1;
@@ -343,6 +355,10 @@
     if (orderEmpty) orderEmpty.hidden = visibleOrders !== 0;
     if (itemEmpty) itemEmpty.hidden = visibleItems !== 0;
     if (save) localStorage.setItem(pendingFilterStorageKey, JSON.stringify(state));
+  }
+
+  function formatPendingMoney(value) {
+    return new Intl.NumberFormat('en-PK', {maximumFractionDigits: 2}).format(Number(value || 0));
   }
 
   function initializePendingFilters() {
