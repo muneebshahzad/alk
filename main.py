@@ -796,6 +796,8 @@ def graphql_abandoned_checkout_to_rest(node):
     email = as_dict(customer.get("defaultEmailAddress")).get("emailAddress") or ""
     phone = as_dict(customer.get("defaultPhoneNumber")).get("phoneNumber") or ""
     default_address = graphql_checkout_address(customer.get("defaultAddress"))
+    recent_orders = as_dict(customer.get("orders")).get("nodes") or []
+    last_order = as_dict(recent_orders[0]) if recent_orders else {}
     total_price, currency = graphql_money_amount_and_currency(node.get("totalPriceSet"))
     subtotal_price, subtotal_currency = graphql_money_amount_and_currency(
         node.get("subtotalPriceSet") or node.get("totalLineItemsPriceSet")
@@ -811,11 +813,15 @@ def graphql_abandoned_checkout_to_rest(node):
         "email": email,
         "phone": phone,
         "customer": {
+            "id": customer.get("legacyResourceId"),
             "first_name": customer.get("firstName") or "",
             "last_name": customer.get("lastName") or "",
             "email": email,
             "phone": phone,
             "number_of_orders": customer.get("numberOfOrders"),
+            "last_order_at": last_order.get("createdAt") or "",
+            "last_order_id": last_order.get("legacyResourceId"),
+            "last_order_name": last_order.get("name") or "",
             "default_address": default_address,
         },
         "shipping_address": graphql_checkout_address(node.get("shippingAddress")),
@@ -845,10 +851,13 @@ def fetch_shopify_abandoned_checkouts_graphql(days=7):
         nodes {
           id name defaultCursor abandonedCheckoutUrl completedAt createdAt updatedAt
           customer {
-            firstName lastName numberOfOrders
+            legacyResourceId firstName lastName numberOfOrders
             defaultEmailAddress { emailAddress }
             defaultPhoneNumber { phoneNumber }
             defaultAddress { name address1 address2 city country countryCodeV2 phone }
+            orders(first: 1, sortKey: CREATED_AT, reverse: true) {
+              nodes { legacyResourceId name createdAt }
+            }
           }
           shippingAddress { name address1 address2 city country countryCodeV2 phone }
           billingAddress { name address1 address2 city country countryCodeV2 phone }
@@ -1159,6 +1168,14 @@ def shopify_order_admin_link(order_id):
     return f"https://admin.shopify.com/store/alkaramat/orders/{order_id}"
 
 
+def shopify_customer_orders_admin_link(customer_id):
+    customer_id = str(customer_id or "").strip()
+    if not customer_id:
+        return ""
+    query = quote(f'customer_id:"{customer_id}"', safe="")
+    return f"https://admin.shopify.com/store/alkaramat/orders?query={query}"
+
+
 async def build_abandoned_checkouts_data(days=7):
     checkouts, recovery_orders = await asyncio.gather(
         fetch_shopify_abandoned_checkouts(days),
@@ -1234,6 +1251,10 @@ async def build_abandoned_checkouts_data(days=7):
                     "customer_country_code": country_code,
                     "customer_address": " ".join(part for part in [shipping.get("address1") or billing.get("address1") or "", shipping.get("address2") or billing.get("address2") or ""] if part),
                     "customer_orders_count": get_checkout_customer_total_orders(checkout, fallback_counts),
+                    "customer_orders_link": shopify_customer_orders_admin_link(customer.get("id")),
+                    "customer_last_order_at": customer.get("last_order_at") or "",
+                    "customer_last_order_date": str(customer.get("last_order_at") or "")[:10],
+                    "customer_last_order_age": relative_time_label(customer.get("last_order_at")) if customer.get("last_order_at") else "",
                     "total_price": total_price,
                     "subtotal_price": subtotal_price,
                     "shipping_charges": shipping_total,

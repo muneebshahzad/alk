@@ -42,11 +42,17 @@ class AbandonedCheckoutGraphQLTests(unittest.TestCase):
             "name": "#123",
             "createdAt": "2026-09-29T10:00:00Z",
             "customer": {
+                "legacyResourceId": "9794804023451",
                 "firstName": "Ayesha",
                 "lastName": "Khan",
                 "numberOfOrders": "2",
                 "defaultEmailAddress": {"emailAddress": "ayesha@example.com"},
                 "defaultPhoneNumber": {"phoneNumber": "+923001234567"},
+                "orders": {"nodes": [{
+                    "legacyResourceId": "12345",
+                    "name": "#1001",
+                    "createdAt": "2026-09-28T12:00:00Z",
+                }]},
             },
             "shippingAddress": {
                 "name": "Ayesha Khan",
@@ -71,6 +77,8 @@ class AbandonedCheckoutGraphQLTests(unittest.TestCase):
         })
 
         self.assertEqual(checkout["customer"]["first_name"], "Ayesha")
+        self.assertEqual(checkout["customer"]["id"], "9794804023451")
+        self.assertEqual(checkout["customer"]["last_order_at"], "2026-09-28T12:00:00Z")
         self.assertEqual(checkout["phone"], "+923001234567")
         self.assertEqual(checkout["shipping_address"]["city"], "Lahore")
         self.assertEqual(checkout["total_price"], 4648.0)

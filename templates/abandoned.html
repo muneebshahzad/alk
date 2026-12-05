@@ -40,8 +40,9 @@
   .info-row { display:flex; gap:7px; font-size:12px; align-items:flex-start; min-width:0; }
   .info-lbl { color:#b0b2be; width:92px; flex-shrink:0; font-size:10px; padding-top:2px; }
   .info-val { color:#2d2e36; font-weight:600; line-height:1.35; min-width:0; overflow-wrap:anywhere; }
-  .orders-chip { display:inline-flex; align-items:center; gap:6px; padding:6px 10px; border-radius:999px; background:#eef4ff; color:#3158c9; border:1px solid #d7e2ff; font-size:12px; font-weight:900; }
+  .orders-chip { display:inline-flex; align-items:center; gap:6px; padding:6px 10px; border-radius:999px; background:#eef4ff; color:#3158c9; border:1px solid #d7e2ff; font-size:12px; font-weight:900; text-decoration:none; }
   .orders-chip strong { font-family:'DM Mono',monospace; font-size:14px; color:#0f1835; }
+  .last-order-note { display:block; margin-top:4px; color:#858796; font-size:10px; font-weight:700; }
   .empty-state { text-align:center; padding:44px 14px; color:#858796; font-size:13px; background:#fff; border:1px solid #e3e6f0; border-radius:12px; }
   .error-box { margin-bottom:12px; padding:10px 12px; border-radius:10px; background:#fef0ee; color:#a8281c; border:1px solid #f5c0b8; font-size:12px; font-weight:700; }
   .preview-backdrop { position:fixed; inset:0; z-index:2000; display:none; align-items:center; justify-content:center; padding:24px; background:rgba(18,24,38,0.58); backdrop-filter:blur(5px); }
@@ -308,7 +309,16 @@
             </div>
             <div class="info-row">
               <span class="info-lbl">Total orders</span>
-              <span class="info-val"><span class="orders-chip"><strong>{{ checkout.customer_orders_count|format_number }}</strong> total orders</span></span>
+              <span class="info-val">
+                {% if checkout.customer_orders_link %}
+                <a class="orders-chip" href="{{ checkout.customer_orders_link }}" target="_blank" rel="noopener"><strong>{{ checkout.customer_orders_count|format_number }}</strong> total orders</a>
+                {% else %}
+                <span class="orders-chip"><strong>{{ checkout.customer_orders_count|format_number }}</strong> total orders</span>
+                {% endif %}
+                {% if checkout.customer_last_order_at %}
+                <span class="last-order-note">Last order {{ checkout.customer_last_order_age }}{% if checkout.customer_last_order_date %} · {{ checkout.customer_last_order_date }}{% endif %}</span>
+                {% endif %}
+              </span>
             </div>
             {% if checkout.customer_phone %}
             <div class="info-row">
