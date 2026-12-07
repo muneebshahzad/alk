@@ -153,6 +153,27 @@ class MobilePortalMetricsTests(unittest.TestCase):
 
         self.assertEqual(card["count"], 1)
         self.assertEqual(card["value"], 7499)
+        cards = {item["label"]: item for item in dashboard["cards"]}
+        self.assertEqual(cards["Outstanding payment"]["value"], 7499)
+        self.assertEqual(cards["Outstanding payment"]["count"], 1)
+
+    def test_returned_and_undelivered_values_reconcile_to_gross_cod(self):
+        payments = {
+            "balance": {},
+            "ledger": {"data": [
+                {"tracking_no": "D1", "order_status": "Delivered", "price": 5000, "payment_type": "COD", "amount": 5000},
+                {"tracking_no": "R1", "order_status": "RETURNED TO SHIPPER", "price": 3000, "payment_type": "COD", "amount": 3000},
+                {"tracking_no": "T1", "order_status": "Delivery In Transit", "price": 2000, "payment_type": "COD", "amount": 2000},
+            ]},
+            "cheques": [],
+        }
+
+        cards = {card["label"]: card for card in namespace["build_digidokaan_payment_dashboard"](payments)["cards"]}
+
+        self.assertEqual(cards["Gross COD"]["value"], 10000)
+        self.assertEqual(cards["Delivered COD"]["value"], 5000)
+        self.assertEqual(cards["Returned value"]["value"], 3000)
+        self.assertEqual(cards["Undelivered value"]["value"], 2000)
 
     def test_cheque_details_add_paid_shipments_and_gross_cod_uses_dispatched_metric(self):
         payments = {
