@@ -61,6 +61,12 @@
   .advice-form input::placeholder { color:#a1a6b2; font-weight:400; }
   .advice-submit { border:0; background:#d98b00; color:#fff; border-radius:7px; padding:8px 11px; font:800 11px 'DM Sans',sans-serif; cursor:pointer; white-space:nowrap; }
   .advice-submit:disabled { opacity:.55; cursor:wait; }
+  .advice-bulk { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:12px 14px; border-bottom:1px solid #f4e5c5; }
+  .advice-bulk label, .advice-select-row { display:inline-flex; align-items:center; gap:6px; font-size:12px; }
+  .advice-bulk input[type="text"] { flex:1 1 200px; min-width:0; }
+  .advice-bulk select, .advice-bulk input[type="text"] { border:1px solid #dfc492; border-radius:7px; padding:8px; background:#fff; color:#353845; font:inherit; }
+  .advice-bulk-status { flex:1 0 100%; font-size:12px; }
+  .advice-error { color:#a83326; font-size:12px; margin-top:6px; }
   .advice-review { display:block; text-align:right; margin-top:5px; color:#7b6a45; font-size:10px; text-decoration:none; }
   .advice-order { display:flex; gap:10px; align-items:center; min-width:0; }
   .advice-products { display:flex; flex:0 0 auto; }
@@ -368,10 +374,20 @@
         <div class="advice-title"><span>⚠️</span> Shipper Advice Required <span class="advice-count">{{ shipper_advice_orders|length }}</span></div>
         <div class="advice-note">These shipments are waiting for your instruction. Refreshed every 6 hours.</div>
       </div>
+      <form class="advice-bulk" onsubmit="postBulkShipperAdvice(event)">
+        <label><input type="checkbox" class="advice-select-all" onchange="selectAllAdviceRows(this)"> Select all</label>
+        <select name="action" aria-label="Bulk advice action" required>
+          <option value="">Choose action</option><option value="reattempt">Reattempt</option><option value="return">Return</option>
+        </select>
+        <input name="remarks" type="text" maxlength="250" placeholder="Remarks for all selected shipments" aria-label="Bulk shipper advice remarks" required>
+        <button class="advice-submit advice-bulk-submit" type="submit" disabled>Post advice (0)</button>
+        <div class="advice-bulk-status" role="status" hidden></div>
+      </form>
       <div>
         {% for advice in shipper_advice_orders %}
         <div class="advice-row">
           <div>
+            <label class="advice-select-row"><input type="checkbox" class="advice-select" aria-label="Select shipment {{ advice.tracking_no }}" onchange="updateAdviceSelection()"> Select</label>
             <div class="advice-order">
               {% if advice.shopify_order and advice.shopify_order['items'] %}
               <div class="advice-products">
@@ -396,6 +412,7 @@
               <input type="text" maxlength="250" placeholder="Add remarks" aria-label="Shipper advice remarks">
               <button class="advice-submit" type="button" onclick="postShipperAdvice(this)">Post advice</button>
             </div>
+            <div class="advice-error" role="status" hidden></div>
             <a class="advice-review" href="/track/{{ advice.tracking_no }}">Review tracking history</a>
           </div>
         </div>
@@ -1313,8 +1330,103 @@ async function applyReturnedToAll() {
 }
 
 // ── Shipper advice ──
+async function submitAdvice(trackingNumber, action, remarks) {
+  const response = await fetch('/api/shipper-advice', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({tracking_number: trackingNumber, advice_status: action, remarks})
+  });
+  const result = await response.json();
+  if (!response.ok || !result.success) throw new Error(result.error || 'DigiDokaan rejected the advice.');
+  return result;
+}
+
+function updateAdviceSelection() {
+  const bulk = document.querySelector('.advice-bulk');
+  if (!bulk || bulk.dataset.posting) return;
+  const choices = [...document.querySelectorAll('.advice-select:not(:disabled)')];
+  const selected = choices.filter(box => box.checked).length;
+  const all = bulk.querySelector('.advice-select-all');
+  all.disabled = !choices.length;
+  all.checked = !!choices.length && selected === choices.length;
+  all.indeterminate = selected > 0 && selected < choices.length;
+  const button = bulk.querySelector('.advice-bulk-submit');
+  button.disabled = !selected;
+  button.textContent = `Post advice (${selected})`;
+}
+
+function selectAllAdviceRows(all) {
+  document.querySelectorAll('.advice-select:not(:disabled)').forEach(box => {
+    box.checked = all.checked;
+  });
+  updateAdviceSelection();
+}
+
+function removeAdviceRow(row) {
+  const section = row.closest('.advice-section');
+  row.remove();
+  const remaining = section.querySelectorAll('.advice-row').length;
+  section.querySelector('.advice-count').textContent = remaining;
+  if (!remaining) section.remove();
+}
+
+async function postBulkShipperAdvice(event) {
+  event.preventDefault();
+  const bulk = event.currentTarget;
+  if (bulk.dataset.posting) return;
+  const section = bulk.closest('.advice-section');
+  const rows = [...section.querySelectorAll('.advice-select:checked:not(:disabled)')]
+    .map(box => box.closest('.advice-row'));
+  const action = bulk.elements.action.value;
+  const remarksInput = bulk.elements.remarks;
+  const remarks = remarksInput.value.trim();
+  if (!rows.length || !action) return;
+  if (!remarks) {
+    remarksInput.focus();
+    showToast('Add remarks before posting shipper advice.');
+    return;
+  }
+  const label = action === 'return' ? 'Return' : 'Reattempt';
+  if (!window.confirm(`${label} ${rows.length} selected shipments?\n\nRemarks: ${remarks}\n\nThis instruction will be sent to DigiDokaan and the couriers.`)) return;
+
+  bulk.dataset.posting = 'true';
+  const controls = [...section.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled)')];
+  controls.forEach(control => { control.disabled = true; });
+  const status = bulk.querySelector('.advice-bulk-status');
+  status.hidden = false;
+  let posted = 0;
+  try {
+    for (const [index, row] of rows.entries()) {
+      status.textContent = `Posting ${index + 1} of ${rows.length}…`;
+      const errorNote = row.querySelector('.advice-error');
+      errorNote.hidden = true;
+      try {
+        await submitAdvice(row.querySelector('.advice-form').dataset.tracking, action, remarks);
+        removeAdviceRow(row);
+        posted += 1;
+      } catch (error) {
+        errorNote.textContent = error.message || 'Could not post shipper advice.';
+        errorNote.hidden = false;
+      }
+    }
+  } finally {
+    delete bulk.dataset.posting;
+    controls.forEach(control => { control.disabled = false; });
+    updateAdviceSelection();
+    const failed = rows.length - posted;
+    const summary = failed
+      ? `Posted ${posted} of ${rows.length}. ${failed} still selected for retry.`
+      : `Posted advice for ${posted} shipments.`;
+    status.textContent = summary;
+    showToast(summary);
+  }
+}
+
 async function postShipperAdvice(button) {
   const form = button.closest('.advice-form');
+  const row = form.closest('.advice-row');
+  if (row.closest('.advice-section').querySelector('.advice-bulk').dataset.posting) return;
+  const checkbox = row.querySelector('.advice-select');
   const trackingNumber = form.dataset.tracking;
   const action = form.querySelector('select').value;
   const remarksInput = form.querySelector('input');
@@ -1327,29 +1439,20 @@ async function postShipperAdvice(button) {
   const actionLabel = action === 'return' ? 'Return' : 'Reattempt';
   if (!window.confirm(`${actionLabel} shipment ${trackingNumber}?\n\nRemarks: ${remarks}\n\nThis instruction will be sent to DigiDokaan and the courier.`)) return;
   button.disabled = true;
+  checkbox.disabled = true;
+  updateAdviceSelection();
   button.textContent = 'Posting…';
   try {
-    const response = await fetch('/api/shipper-advice', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({tracking_number: trackingNumber, advice_status: action, remarks})
-    });
-    const result = await response.json();
-    if (!response.ok || !result.success) throw new Error(result.error || 'DigiDokaan rejected the advice.');
+    const result = await submitAdvice(trackingNumber, action, remarks);
     showToast(result.message || 'Shipper advice submitted successfully.');
-    const row = form.closest('.advice-row');
-    if (row) row.remove();
-    const remaining = document.querySelectorAll('.advice-row').length;
-    const count = document.querySelector('.advice-count');
-    if (count) count.textContent = remaining;
-    if (!remaining) {
-      const section = document.querySelector('.advice-section');
-      if (section) section.remove();
-    }
+    removeAdviceRow(row);
   } catch (error) {
     showToast(error.message || 'Could not post shipper advice.');
     button.disabled = false;
+    checkbox.disabled = false;
     button.textContent = 'Post advice';
+  } finally {
+    updateAdviceSelection();
   }
 }
 
