@@ -122,6 +122,7 @@ daraz_refresh_attempted = False
 daraz_last_error = ""
 product_display_cache = {}
 tracking_refresh_lock = threading.Lock()
+cancelled_dashboard_order_ids = set()
 tracking_refresh_state = {"running": False, "error": "", "shopify_count": 0, "daraz_count": 0, "updated_at": 0}
 TRACKING_AUTO_REFRESH_SECONDS = max(5 * 60, int(os.getenv("TRACKING_AUTO_REFRESH_SECONDS", "3600")))
 abandoned_checkout_cache = {"rows": None, "expires_at": 0.0}
@@ -3289,7 +3290,12 @@ async def getShopifyOrders(on_page=None):
 
     async with aiohttp.ClientSession() as session:
         while True:
-            tasks = [safe_process_order(session, order) for order in orders]
+            tasks = []
+            for order in orders:
+                if getattr(order, "cancelled_at", None):
+                    remove_cancelled_dashboard_order(order.id)
+                elif str(order.id) not in cancelled_dashboard_order_ids:
+                    tasks.append(safe_process_order(session, order))
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
             for result in results:
@@ -3390,9 +3396,19 @@ def fetch_orders():
     })
 
 
+def remove_cancelled_dashboard_order(order_id):
+    global order_details
+    cancelled_id = str(order_id)
+    with tracking_refresh_lock:
+        cancelled_dashboard_order_ids.add(cancelled_id)
+        order_details = [
+            order for order in order_details
+            if str(order.get("id") or order.get("shopify_id")) != cancelled_id
+        ]
+
+
 @app.route('/apply_tag', methods=['POST'])
 def apply_tag():
-    global order_details
     data = request.json
     order_id = data.get('order_id')
     tag = str(data.get('tag') or '').strip()
@@ -3411,15 +3427,23 @@ def apply_tag():
     if tag.casefold() in cancellation_tags:
         try:
             cancel_order(order_id)
-            apply_shopify_order_tag(order_id, tag, include_date=True)
-            order_details = [order for order in order_details if str(order.get("id") or order.get("shopify_id")) != str(order_id)]
-            return jsonify({
-                "success": True,
-                "message": "Order cancelled, tracked inventory restocked, and dated tag applied.",
-            })
         except Exception as error:
             print(f"Could not resolve returned Shopify order {order_id}: {error}")
             return jsonify({"success": False, "error": str(error)}), 500
+        remove_cancelled_dashboard_order(order_id)
+        try:
+            if not apply_shopify_order_tag(order_id, tag, include_date=True):
+                raise RuntimeError("Shopify did not save the return tag")
+        except Exception as error:
+            print(f"Could not tag cancelled Shopify order {order_id}: {error}")
+            return jsonify({
+                "success": False, "remove_from_list": True,
+                "error": "Shopify accepted the cancellation, but the dated tag could not be saved.",
+            }), 502
+        return jsonify({
+            "success": True, "remove_from_list": True,
+            "message": "Order cancelled and dated tag applied. Shopify was asked to restock tracked inventory.",
+        })
 
     # Get today's date in YYYY-MM-DD format
     today_date = datetime.now().strftime('%Y-%m-%d')
@@ -3627,31 +3651,25 @@ def tracking_home():
 def refresh_tracking_in_background():
     global order_details
     try:
-        original_orders = list(order_details)
-
         def publish_shopify_page(partial_orders):
             global order_details
             refreshed_ids = {
                 str(order.get("id") or order.get("shopify_id") or "")
                 for order in partial_orders
             }
-            preserved_orders = [
-                order for order in original_orders
-                if str(order.get("id") or order.get("shopify_id") or "") not in refreshed_ids
-            ]
-            order_details = partial_orders + preserved_orders
+            with tracking_refresh_lock:
+                preserved_orders = [
+                    order for order in order_details
+                    if str(order.get("id") or order.get("shopify_id") or "") not in refreshed_ids
+                ]
+                order_details = [
+                    order for order in partial_orders + preserved_orders
+                    if str(order.get("id") or order.get("shopify_id")) not in cancelled_dashboard_order_ids
+                ]
 
         refreshed_orders = asyncio.run(getShopifyOrders(on_page=publish_shopify_page))
         if refreshed_orders:
-            refreshed_ids = {
-                str(order.get("id") or order.get("shopify_id") or "")
-                for order in refreshed_orders
-            }
-            preserved_orders = [
-                order for order in order_details
-                if str(order.get("id") or order.get("shopify_id") or "") not in refreshed_ids
-            ]
-            order_details = refreshed_orders + preserved_orders
+            publish_shopify_page(refreshed_orders)
             # The dashboard can now render. Reconcile Trax in this same background
             # worker without holding back the Shopify order list.
             try:
@@ -4043,6 +4061,9 @@ def background_webhook_processor(order_shopify_id):
         if not order:
             print(f"❌ Webhook: Order {order_shopify_id} not found in Shopify.")
             return
+        if getattr(order, "cancelled_at", None):
+            remove_cancelled_dashboard_order(order_shopify_id)
+            return
 
         # 2. Set up a new Async Event Loop for this thread
         # (asyncio.run works, but explicit loop handling is safer in threads)
@@ -4065,16 +4086,16 @@ def background_webhook_processor(order_shopify_id):
         order_num_to_match = updated_order_info.get('order_num')
         updated = False
 
-        # Find and replace
-        for idx, existing_order in enumerate(order_details):
-            if existing_order.get('order_num') == order_num_to_match:
-                order_details[idx] = updated_order_info
-                updated = True
-                break
-
-        # If not found (new order), append it
-        if not updated:
-            order_details.insert(0, updated_order_info)  # Add to top
+        with tracking_refresh_lock:
+            if str(order_shopify_id) in cancelled_dashboard_order_ids:
+                return
+            for idx, existing_order in enumerate(order_details):
+                if existing_order.get('order_num') == order_num_to_match:
+                    order_details[idx] = updated_order_info
+                    updated = True
+                    break
+            if not updated:
+                order_details.insert(0, updated_order_info)
 
         try:
             asyncio.run(refresh_trax_tracking_for_orders([updated_order_info]))
@@ -4104,6 +4125,10 @@ def shopify_order_updated():
             return jsonify({'error': 'No order id found'}), 400
 
         print(f"Received webhook trigger for order ID: {order_shopify_id}")
+
+        if order_data.get('cancelled_at'):
+            remove_cancelled_dashboard_order(order_shopify_id)
+            return jsonify({'success': True, 'message': 'Cancelled order removed'}), 200
 
         # 2. Handle closed/archived orders (Fast)
         if order_data.get('closed_at'):

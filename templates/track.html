@@ -974,6 +974,16 @@ function updateOrderCardAfterMark(orderId, tag) {
   updateBulkBar();
 }
 
+function removeOrderCard(orderId) {
+  const index = ORDER_DATA.findIndex(order => String(order.id) === String(orderId));
+  if (index !== -1) ORDER_DATA.splice(index, 1);
+  document.getElementById('order-card-' + orderId)?.remove();
+  selectedOrders.delete(String(orderId));
+  renderStats();
+  applyFilterSearch();
+  updateBulkBar();
+}
+
 function syncAttentionCards() {
   ORDER_DATA.forEach((order) => {
     if (!orderNeedsAttention(order)) return;
@@ -1171,22 +1181,25 @@ function applyFilterSearch() {
 }
 
 // ── Mark single order ──
-function markOrder(orderId, tag) {
-  fetch('/apply_tag', {
+async function applyOrderMark(orderId, tag) {
+  const response = await fetch('/apply_tag', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ order_id: orderId, tag })
-  })
-  .then(r => r.json())
-  .then(d => {
-    if (!d.success) {
-      showToast('Failed: ' + (d.error || ''));
-      return;
-    }
+  });
+  const result = await response.json();
+  if (result.remove_from_list) removeOrderCard(orderId);
+  if (!response.ok || !result.success) throw new Error(result.error || 'Request failed');
+  if (!result.remove_from_list) updateOrderCardAfterMark(orderId, tag);
+}
+
+async function markOrder(orderId, tag) {
+  try {
+    await applyOrderMark(orderId, tag);
     showToast(`Marked as "${tag}"`);
-    updateOrderCardAfterMark(orderId, tag);
-  })
-  .catch(() => showToast('Request failed'));
+  } catch (error) {
+    showToast(error.message || 'Request failed');
+  }
 }
 
 function approveEmployeeRequest(orderId, shopifyId, trackingNumber, requestedStatus) {
@@ -1293,19 +1306,16 @@ async function bulkMark(tag) {
   const ids = [...selectedOrders];
   if (!ids.length) return;
   const cnt = document.getElementById('bulkCount');
+  let applied = 0;
   for (let i = 0; i < ids.length; i++) {
     cnt.textContent = `Applying ${i+1}/${ids.length}…`;
     try {
-      await fetch('/apply_tag', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ order_id: ids[i], tag })
-      });
-      updateOrderCardAfterMark(ids[i], tag);
+      await applyOrderMark(ids[i], tag);
+      applied += 1;
     } catch(e) {}
     await new Promise(r => setTimeout(r, 400));
   }
-  showToast(`Applied "${tag}" to ${ids.length} orders`);
+  showToast(`Applied "${tag}" to ${applied} of ${ids.length} orders`);
   clearSelection();
 }
 
@@ -1316,15 +1326,16 @@ async function applyReturnedToAll() {
   const toReturn = getVisibleOrders().filter(o => normalizeStatusBucket(o.status) === 'RETURNED TO SHIPPER');
   if (!toReturn.length) return;
   btn.disabled = true;
+  let applied = 0;
   for (let i = 0; i < toReturn.length; i++) {
     lbl.textContent = `Applying ${i+1}/${toReturn.length}…`;
     try {
-      await fetch('/apply_tag', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({order_id: toReturn[i].id, tag:'Returned'}) });
-      updateOrderCardAfterMark(toReturn[i].id, 'Returned');
+      await applyOrderMark(toReturn[i].id, 'Returned');
+      applied += 1;
     } catch(e) {}
     await new Promise(r => setTimeout(r, 600));
   }
-  showToast(`Applied "Returned" to ${toReturn.length} orders`);
+  showToast(`Applied "Returned" to ${applied} of ${toReturn.length} orders`);
   updateBottomBar();
   btn.disabled = false;
 }

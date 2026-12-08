@@ -99,16 +99,40 @@ class DeliveryFollowupTests(unittest.TestCase):
         self.assertIn("Mark Claim Received", missed_section)
 
     def test_return_resolutions_cancel_tag_and_remove_cache_immediately(self):
-        for tag in ("Return Submitted", "Return Received", "Claim Received", "Cancelled"):
+        for tag in ("Returned", "Return Submitted", "Return Received", "Claim Received", "Cancelled"):
             with self.subTest(tag=tag), \
                  patch.object(main, "cancel_order") as cancel, \
                  patch.object(main, "apply_shopify_order_tag", return_value=True) as add_tag:
                 main.order_details = [order(88, "Return To Sender"), order(99, "Booked")]
                 response = main.app.test_client().post("/apply_tag", json={"order_id": 88, "tag": tag})
                 self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.json["remove_from_list"])
                 cancel.assert_called_once_with(88)
                 add_tag.assert_called_once_with(88, tag, include_date=True)
                 self.assertEqual([row["id"] for row in main.order_details], [99])
+
+    def test_cancellation_webhook_removes_order_before_stale_refresh_can_publish_it(self):
+        stale = [order(88, "Booked"), order(99, "Booked")]
+        main.order_details = stale.copy()
+
+        async def stale_refresh(on_page):
+            response = main.app.test_client().post("/shopify/webhook/order_updated", json={
+                "id": 88, "cancelled_at": "2026-12-08T15:00:00+05:00",
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json["message"], "Cancelled order removed")
+            on_page(stale)
+            return stale
+
+        with patch.object(main, "cancelled_dashboard_order_ids", set()), patch.object(
+            main, "verify_shopify_webhook", return_value=True
+        ), patch.object(main.time, "sleep"), patch.object(
+            main, "getShopifyOrders", side_effect=stale_refresh
+        ), patch.object(main, "refresh_trax_tracking_for_orders"), patch.object(
+            main, "refresh_daraz_cache_if_needed", return_value=[]
+        ):
+            main.refresh_tracking_in_background()
+            self.assertEqual([row["id"] for row in main.order_details], [99])
 
     def test_contact_endpoint_validates_and_saves(self):
         with patch.object(main, "add_delivery_followup_contact", return_value={"id": 1, "outcome": "Call - No Response", "remarks": "Try later", "created_at": "now"}):
