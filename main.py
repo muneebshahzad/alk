@@ -2674,40 +2674,62 @@ def pending_orders():
     return render_template('pending.html', all_orders=all_orders, pending_items=pending_items, summary=summary)
 
 
+payment_refresh_lock = threading.Lock()
+payment_refresh_state = {"dashboard": None, "running": False, "error": "", "retry_at": 0.0}
+
+
+async def load_payment_dashboard():
+    async with aiohttp.ClientSession() as client:
+        try:
+            payments = await fetch_digidokaan_payments(client)
+        except Exception:
+            records = await fetch_digidokaan_payment_records(client)
+            if not records:
+                raise
+            payments = payment_records_as_settlement_payload(records)
+        live_statuses = await fetch_payment_live_tracking_statuses(client, payments)
+    with tracking_refresh_lock:
+        shopify_orders = list(order_details) if tracking_refresh_state.get("updated_at") else None
+    return build_digidokaan_payment_dashboard(
+        payments, shopify_orders=shopify_orders, live_tracking_statuses=live_statuses,
+    )
+
+
+def refresh_payment_dashboard():
+    dashboard = None
+    error = ""
+    try:
+        dashboard = asyncio.run(load_payment_dashboard())
+    except Exception:
+        app.logger.exception("Could not refresh DigiDokaan payments")
+        error = "DigiDokaan payments could not be refreshed."
+    finally:
+        with payment_refresh_lock:
+            if dashboard is not None:
+                payment_refresh_state["dashboard"] = dashboard
+            payment_refresh_state.update(
+                running=False, error=error, retry_at=time.monotonic() + (30 if error else 300),
+            )
+
+
 @app.route('/payments')
 def payments_page():
-    try:
-        async def load_payments():
-            async with aiohttp.ClientSession() as client:
-                settlement, records = await asyncio.gather(
-                    fetch_digidokaan_payments(client),
-                    fetch_digidokaan_payment_records(client),
-                    return_exceptions=True,
+    with payment_refresh_lock:
+        if not payment_refresh_state["running"] and time.monotonic() >= payment_refresh_state["retry_at"]:
+            payment_refresh_state["running"] = True
+            try:
+                threading.Thread(target=refresh_payment_dashboard, daemon=True).start()
+            except RuntimeError:
+                app.logger.exception("Could not start DigiDokaan payments refresh")
+                payment_refresh_state.update(
+                    running=False, error="DigiDokaan payments could not be refreshed.",
+                    retry_at=time.monotonic() + 30,
                 )
-                if isinstance(settlement, dict):
-                    live_statuses = await fetch_payment_live_tracking_statuses(client, settlement)
-                    return settlement, live_statuses
-                if records:
-                    fallback = payment_records_as_settlement_payload(records)
-                    live_statuses = await fetch_payment_live_tracking_statuses(client, fallback)
-                    return fallback, live_statuses
-                raise settlement if isinstance(settlement, Exception) else RuntimeError("DigiDokaan payment data is unavailable")
-
-        payments, payment_live_statuses = asyncio.run(load_payments())
-        error = ""
-    except Exception as fetch_error:
-        print(f"Could not load DigiDokaan payments: {fetch_error}")
-        payments = {"balance": {}, "ready": {}, "ledger": {}}
-        payment_live_statuses = {}
-        error = str(fetch_error)
-    with tracking_refresh_lock:
-        tracking_snapshot_ready = bool(tracking_refresh_state.get("updated_at"))
-    dashboard = build_digidokaan_payment_dashboard(
-        payments,
-        shopify_orders=order_details if tracking_snapshot_ready else None,
-        live_tracking_statuses=payment_live_statuses,
+        state = payment_refresh_state.copy()
+    return render_template(
+        "payments.html", payment_dashboard=state["dashboard"],
+        payments_loading=state["running"], payments_error=state["error"],
     )
-    return render_template("payments.html", payments=payments, payment_dashboard=dashboard, payments_error=error)
 
 
 def payment_records_as_settlement_payload(records):
