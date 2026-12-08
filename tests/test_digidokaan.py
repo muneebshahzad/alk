@@ -50,6 +50,36 @@ class PaymentSession:
         return PaymentResponse(url.rsplit("/", 1)[-1])
 
 
+class ChequeHistorySession:
+    def __init__(self):
+        self.requested_cheques = []
+
+    def get(self, url, **kwargs):
+        response = PaymentResponse(url)
+        response.text = AsyncMock(return_value=(
+            '<meta name="csrf-token" content="test-token">'
+            '<tr class="cheque"><td>08 Dec 2026</td><td>Cheque - 100015243805</td>'
+            '<td>DigiCash</td><td>Rs.248,820</td><td>Rs.-33,029</td></tr>'
+            '<tr class="cheque"><td>07 Dec 2026</td><td>'
+            '<a href="/merchant-ledger/123456789012">Cheque</a></td>'
+            '<td>DigiCash</td><td>Rs.100</td><td>Rs.0</td></tr>'
+        ))
+        response.read = AsyncMock(return_value=b"")
+        return response
+
+    def post(self, url, **kwargs):
+        response = PaymentResponse(url)
+        if url.endswith("/send-otp"):
+            body = {"code": 201}
+        elif url.endswith("/login-new-password"):
+            body = {"code": 200}
+        else:
+            self.requested_cheques.append(kwargs["json"]["cheque_no"])
+            body = {"data": [{"tracking_no": "example", "payment_type": "COD"}]}
+        response.json = AsyncMock(return_value=body)
+        return response
+
+
 class DigiDokaanTrackingTests(IsolatedAsyncioTestCase):
     def setUp(self):
         digidokaan._status_cache.clear()
@@ -152,6 +182,20 @@ class DigiDokaanTrackingTests(IsolatedAsyncioTestCase):
     async def test_submit_shipper_advice_requires_remarks(self):
         with self.assertRaisesRegex(ValueError, "Remarks are required"):
             await digidokaan.submit_shipper_advice(object(), "22317467960795", 5, "return", "")
+
+    async def test_cheque_history_imports_numeric_digicash_ids_and_details(self):
+        client = ChequeHistorySession()
+        config = {"base_url": "https://api.example", "web_url": "https://web.example",
+                  "phone": "923000000000", "password": "test"}
+        with patch.object(digidokaan, "load_digidokaan_terminal_payments", return_value={}), patch.object(
+            digidokaan, "save_digidokaan_terminal_payments"
+        ) as save:
+            cheques = await digidokaan._fetch_cheque_history(client, config, {})
+
+        self.assertEqual(client.requested_cheques, ["100015243805", "123456789012"])
+        self.assertEqual(cheques[0]["amount"], 248820)
+        self.assertEqual(cheques[0]["shipments"]["data"][0]["payment_type"], "COD")
+        save.assert_called_once()
 
     async def test_payments_accept_success_payload_without_code(self):
         digidokaan._payments_cache = None
