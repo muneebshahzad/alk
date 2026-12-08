@@ -675,11 +675,7 @@ async def fetch_payments(session):
         post("settlements/ledger_ready_for_payments"),
         post("settlements/ledger_single_cheque_detail"),
     )
-    try:
-        cheques = await _fetch_cheque_history(session, config, headers)
-    except Exception as error:
-        print(f"DigiDokaan cheque history unavailable: {error}")
-        cheques = []
+    cheques = await _fetch_cheque_history(session, config, headers)
     result = {"balance": balance, "ready": ready, "ledger": ledger, "cheques": cheques}
     _payments_cache = result
     _payments_cache_expires_at = time.monotonic() + _OPERATIONS_REFRESH_SECONDS
@@ -884,13 +880,18 @@ async def _fetch_cheque_history(session, config, api_headers):
         config["web_url"] + "/manage/merchant-payment-ledger",
         timeout=timeout, ssl=_SSL_CONTEXT,
     ) as response:
+        if response.status != 200:
+            raise RuntimeError("DigiDokaan merchant ledger is unavailable")
         ledger_html = await response.text()
 
     cheques = []
     terminal_cheques = await asyncio.to_thread(load_digidokaan_terminal_payments, "cheque")
     newly_terminal = {}
     row_pattern = re.compile(r"<tr[^>]*class=[\"'][^\"']*\bcheque\b[^\"']*[\"'][^>]*>(.*?)</tr>", re.I | re.S)
-    for row_html in row_pattern.findall(ledger_html):
+    cheque_rows = row_pattern.findall(ledger_html)
+    if not cheque_rows and terminal_cheques:
+        raise RuntimeError("DigiDokaan merchant ledger omitted known cheque history")
+    for row_html in cheque_rows:
         cells = [_plain_html(cell) for cell in re.findall(r"<td[^>]*>(.*?)</td>", row_html, re.I | re.S)]
         id_match = re.search(r"merchant-ledger/(\d+|[0-9a-f-]{20,})(?=[/?#\"'\s<]|$)", row_html, re.I)
         if not id_match and len(cells) > 1:
@@ -918,12 +919,15 @@ async def _fetch_cheque_history(session, config, api_headers):
             ) as response:
                 detail = await response.json(content_type=None)
             detail_ok = _digidokaan_response_ok(response.status, detail) and isinstance(detail.get("data"), list)
-            cheque["shipments"] = detail if detail_ok else {"data": []}
-            if detail_ok:
-                newly_terminal[cheque_no] = cheque
+            if not detail_ok:
+                continue
+            cheque["shipments"] = detail
+            newly_terminal[cheque_no] = cheque
         cheques.append(cheque)
     if newly_terminal:
         await asyncio.to_thread(save_digidokaan_terminal_payments, "cheque", newly_terminal)
+    if len(cheques) != len(cheque_rows):
+        raise RuntimeError("DigiDokaan cheque history is incomplete")
     return cheques
 
 

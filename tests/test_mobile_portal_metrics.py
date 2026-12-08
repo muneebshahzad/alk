@@ -8,7 +8,6 @@ tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text())
 wanted = {
     "normalize_scan_term", "scan_term_candidates", "build_payment_operational_metrics",
     "_digidokaan_rows", "_payment_identifier", "build_digidokaan_payment_dashboard",
-    "payment_records_as_settlement_payload",
 }
 functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in wanted]
 
@@ -82,7 +81,7 @@ class MobilePortalMetricsTests(unittest.TestCase):
         self.assertEqual(shipments["T1"]["net"], 2800)
         self.assertEqual(shipments["T1"]["payment_status"], "Paid")
         self.assertEqual(shipments["T2"]["net"], 1800)
-        self.assertEqual(shipments["T2"]["payment_status"], "Not paid")
+        self.assertEqual(shipments["T2"]["payment_status"], "No confirmed cheque match")
 
     def test_unpaid_cheque_status_is_never_classified_as_paid(self):
         payments = {
@@ -105,7 +104,7 @@ class MobilePortalMetricsTests(unittest.TestCase):
 
         shipment = namespace["build_digidokaan_payment_dashboard"](payments)["shipments"][0]
 
-        self.assertEqual(shipment["payment_status"], "Not paid")
+        self.assertEqual(shipment["payment_status"], "No confirmed cheque match")
         self.assertEqual(shipment["cheque_no"], "")
 
     def test_only_cod_payment_cheque_marks_shipment_paid(self):
@@ -164,6 +163,8 @@ class MobilePortalMetricsTests(unittest.TestCase):
                 {"tracking_no": "D1", "order_status": "Delivered", "price": 5000, "payment_type": "COD", "amount": 5000},
                 {"tracking_no": "R1", "order_status": "RETURNED TO SHIPPER", "price": 3000, "payment_type": "COD", "amount": 3000},
                 {"tracking_no": "T1", "order_status": "Delivery In Transit", "price": 2000, "payment_type": "COD", "amount": 2000},
+                {"tracking_no": "D0", "order_status": "Delivered", "payment_type": "COD", "amount": 0},
+                {"tracking_no": "R0", "order_status": "RETURNED TO SHIPPER", "payment_type": "COD", "amount": 0},
             ]},
             "cheques": [],
         }
@@ -174,6 +175,9 @@ class MobilePortalMetricsTests(unittest.TestCase):
         self.assertEqual(cards["Delivered COD"]["value"], 5000)
         self.assertEqual(cards["Returned value"]["value"], 3000)
         self.assertEqual(cards["Undelivered value"]["value"], 2000)
+        self.assertEqual(cards["Undelivered value"]["count"], 1)
+        self.assertIsNone(cards["Ready for payout"]["value"])
+        self.assertIsNone(cards["Settlement API balance"]["value"])
 
     def test_cheque_details_add_paid_shipments_and_gross_cod_uses_dispatched_metric(self):
         payments = {
@@ -219,7 +223,7 @@ class MobilePortalMetricsTests(unittest.TestCase):
         self.assertEqual(cards["Outstanding payment"]["value"], 15000)
         self.assertEqual(cards["Outstanding payment"]["count"], 2)
         self.assertEqual(cards["Delivered actual, DigiDokaan stale"]["value"], 0)
-        self.assertEqual(cards["Ledger balance"]["value"], 90335)
+        self.assertEqual(cards["Settlement API balance"]["value"], 90335)
         self.assertIsNone(cards["Ready for payout"]["count"])
         self.assertEqual(len([row for row in dashboard["shipments"] if namespace["normalize_status_bucket"](row["order_status"]) == "Delivered"]), 2)
 

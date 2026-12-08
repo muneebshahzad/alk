@@ -85,7 +85,6 @@ from digidokaan import (
     fetch_booking_metadata,
     fetch_pending_shipper_advice,
     fetch_payments as fetch_digidokaan_payments,
-    fetch_payment_records as fetch_digidokaan_payment_records,
     fetch_tracking_status as fetch_digidokaan_tracking_status,
     fetch_trax_label,
     generate_trax_load_sheet,
@@ -2714,13 +2713,11 @@ payment_refresh_state = {"dashboard": None, "running": False, "error": "", "retr
 
 async def load_payment_dashboard():
     async with aiohttp.ClientSession() as client:
-        try:
-            payments = await fetch_digidokaan_payments(client)
-        except Exception:
-            records = await fetch_digidokaan_payment_records(client)
-            if not records:
-                raise
-            payments = payment_records_as_settlement_payload(records)
+        payments = await fetch_digidokaan_payments(client)
+        if not _digidokaan_rows(payments.get("ledger")) and not any(
+            _digidokaan_rows(cheque.get("shipments")) for cheque in payments.get("cheques", [])
+        ):
+            raise RuntimeError("DigiDokaan returned no settlement shipment rows")
         live_statuses = await fetch_payment_live_tracking_statuses(client, payments)
     with tracking_refresh_lock:
         shopify_orders = list(order_details) if tracking_refresh_state.get("updated_at") else None
@@ -2736,7 +2733,7 @@ def refresh_payment_dashboard():
         dashboard = asyncio.run(load_payment_dashboard())
     except Exception:
         app.logger.exception("Could not refresh DigiDokaan payments")
-        error = "DigiDokaan payments could not be refreshed."
+        error = "DigiDokaan payments could not be refreshed. Settlement data is incomplete or unavailable."
     finally:
         with payment_refresh_lock:
             if dashboard is not None:
@@ -2764,26 +2761,6 @@ def payments_page():
         "payments.html", payment_dashboard=state["dashboard"],
         payments_loading=state["running"], payments_error=state["error"],
     )
-
-
-def payment_records_as_settlement_payload(records):
-    """Adapt shipment records to the existing settlement dashboard ledger."""
-    ledger_rows = []
-    for record in records or []:
-        common = {
-            "tracking_no": record.get("tracking_number"),
-            "order_no": record.get("order_id"),
-            "order_date": record.get("created_at"),
-            "order_status": record.get("shipment_status"),
-            "price": record.get("order_amount"),
-            "cheque_no": record.get("settlement_id"),
-            "payment_status": "Paid" if record.get("payment_status") == "Settled" else "Not paid",
-        }
-        ledger_rows.append({**common, "payment_type": "COD", "amount": record.get("order_amount"), "sub_amount": 0})
-        deductions = sum(parse_money(record.get(key), 0) for key in ("delivery_charges", "other_charges", "reserve_amount"))
-        if deductions:
-            ledger_rows.append({**common, "payment_type": "Courier charges", "amount": 0, "sub_amount": deductions})
-    return {"balance": {}, "ready": {}, "ledger": {"data": ledger_rows}, "cheques": []}
 
 
 def _digidokaan_rows(payload):
@@ -2932,7 +2909,7 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
         elif payment_cheque_id:
             payment_status = "Pending cheque" if not normalized_status or any(word in normalized_status for word in pending_words) else "Unconfirmed"
         else:
-            payment_status = "Not paid"
+            payment_status = "No confirmed cheque match"
         # For open shipments DigiDokaan's order price is the gross customer COD;
         # its ledger amount may still be absent or adjusted. Settled rows retain
         # the explicit COD ledger amount used by their cheque calculation.
@@ -2955,7 +2932,6 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
     total_withholding_tax = round(sum(row["withholding_tax"] for row in shipments), 2)
     total_deductions = round(total_courier_deductions + total_withholding_tax, 2)
     paid_shipments = [row for row in shipments if row["payment_status"] == "Paid"]
-    unpaid_shipments = [row for row in shipments if row["payment_status"] != "Paid"]
     delivered_shipments = [
         row for row in shipments
         if normalize_status_bucket(row.get("order_status", "")) == "Delivered"
@@ -2966,7 +2942,11 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
     # Only COD/payment cheques settle the merchant receivable. Cheques for
     # delivery charges and withholding taxes are deductions, not customer COD.
     received = round(sum(max(row["net"], 0) for row in paid_shipments), 2)
-    ledger_balance = parse_money(ledger.get("total_balance"), sum(max(row["net"], 0) for row in unpaid_shipments))
+    ledger_balance = ledger.get("total_balance")
+    if ledger_balance is not None and ledger_balance != "":
+        ledger_balance = parse_money(ledger_balance)
+    else:
+        ledger_balance = None
     combined_cheques = [dict(row) for row in cheque_rows]
     known_cheques = {_payment_identifier(row, cheque_keys).casefold() for row in combined_cheques if _payment_identifier(row, cheque_keys)}
     for row in ledger_rows:
@@ -3084,7 +3064,11 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
             live_outstanding_value += max(amount, 0)
             live_outstanding_count += 1
         live_outstanding_value = round(live_outstanding_value, 2)
-    ready_for_payout_value = parse_money(balance.get("deliver_orders_payments"), 0)
+    ready_for_payout_value = balance.get("deliver_orders_payments")
+    if ready_for_payout_value is not None and ready_for_payout_value != "":
+        ready_for_payout_value = parse_money(ready_for_payout_value)
+    else:
+        ready_for_payout_value = None
     stale_delivered_value = round(sum(max(row.get("cod", 0), 0) for row in stale_delivered_shipments), 2)
     shipment_gross_value = lambda row: max(row.get("price", 0) or row.get("cod", 0), 0)
     returned_shipments = [
@@ -3094,6 +3078,10 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
     delivered_value = round(sum(shipment_gross_value(row) for row in delivered_shipments), 2)
     returned_value = round(sum(shipment_gross_value(row) for row in returned_shipments), 2)
     undelivered_value = round(max(gross_cod - delivered_value - returned_value, 0), 2)
+    undelivered_count = sum(
+        normalize_status_bucket(row.get("order_status")) not in {"Delivered", "RETURNED TO SHIPPER"}
+        for row in gross_shipments
+    )
     cards = [
         {"label": "Gross COD", "value": gross_cod, "count": gross_count, "note": "dispatched shipments"},
         {"label": "Total shipments", "value": dispatched_count, "count": dispatched_count, "note": f"PKR {gross_cod:,.2f} combined gross COD", "count_primary": True},
@@ -3107,8 +3095,8 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
         {"label": "Effective deduction", "value": (total_deductions / gross_cod * 100) if gross_cod else 0, "count": len(deducted_shipments), "note": "percent of gross COD", "percent": True},
         {"label": "Delivered COD", "value": delivered_value, "count": len(delivered_shipments), "note": "delivered shipments"},
         {"label": "Returned value", "value": returned_value, "count": len(returned_shipments), "note": "shipments returned to shipper"},
-        {"label": "Undelivered value", "value": undelivered_value, "count": gross_count - len(delivered_shipments) - len(returned_shipments), "note": "Gross COD minus delivered and returned values"},
-        {"label": "Ledger balance", "value": ledger_balance, "count": len(unpaid_shipments), "note": "DigiDokaan API current net ledger balance"},
+        {"label": "Undelivered value", "value": undelivered_value, "count": undelivered_count, "note": "COD shipments neither delivered nor returned in DigiDokaan"},
+        {"label": "Settlement API balance", "value": ledger_balance, "count": None, "note": "Reported by DigiDokaan’s settlement API. Merchant Ledger balance is shown in DigiDokaan."},
     ]
     return {"cards": cards, "shipments": shipments, "cheques": combined_cheques}
 
