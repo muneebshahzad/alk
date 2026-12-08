@@ -1,10 +1,44 @@
 import unittest
+import json
+from datetime import date
 from unittest.mock import AsyncMock, patch
 
 import main
 
 
 class PaymentsPageTests(unittest.TestCase):
+    def test_saved_verified_snapshot_survives_restart_and_failed_refresh(self):
+        state = {"dashboard": None, "running": True, "error": "", "retry_at": 0.0}
+        cached = {
+            "refreshed_at": "08 Dec 2026, 12:00 PKT", "cards": [], "cheques": [],
+            "shipments": [{"tracking_no": "1", "cod": 1000, "payment_status": "Paid"}],
+        }
+        with patch.object(main, "payment_refresh_state", state), patch.object(
+            main, "get_app_setting", return_value=json.dumps(cached)
+        ), patch.object(main, "load_payment_dashboard", AsyncMock(side_effect=TimeoutError)), self.assertLogs(
+            main.app.logger, level="ERROR"
+        ):
+            main.refresh_payment_dashboard()
+            html = main.app.test_client().get("/payments").data
+        self.assertIn(b"08 Dec 2026, 12:00 PKT", html)
+        self.assertIn(b"Showing the last successful refresh", html)
+
+    def test_claim_review_uses_dispatch_date_and_excludes_paid_booked_and_returned(self):
+        sample = {"cod": 5000, "order_date": "01-11-2026 01:53 PM", "payment_status": "No confirmed cheque match"}
+        rows = [
+            {**sample, "tracking_no": "1", "order_status": "Delivered", "dispatch_date": "2026-11-09"},
+            {**sample, "tracking_no": "2", "order_status": "Delivery In Transit"},
+            {**sample, "tracking_no": "3", "order_status": "Booked"},
+            {**sample, "tracking_no": "4", "order_status": "Delivered", "payment_status": "Paid"},
+            {**sample, "tracking_no": "5", "order_status": "Delivered", "live_courier_status": "Returned to Shipper"},
+            {**sample, "tracking_no": "6", "order_status": "Return - Dispatched"},
+            {**sample, "tracking_no": "7", "order_status": "Dispatched", "dispatch_date": "2026-11-10"},
+        ]
+        review = main.build_unsettled_shipment_review(rows, today=date(2026, 12, 9))
+        self.assertEqual(review["oldest"]["date_source"], "Order date")
+        self.assertEqual(review["latest"]["tracking_no"], "7")
+        self.assertEqual([(row["tracking_no"], row["age"]) for row in review["overdue"]], [("2", 38), ("1", 30)])
+
     def test_empty_settlement_response_does_not_publish_zero_totals(self):
         state = {"dashboard": None, "running": True, "error": "", "retry_at": 0.0}
         with patch.object(main, "payment_refresh_state", state), patch.object(

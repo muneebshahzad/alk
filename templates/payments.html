@@ -54,7 +54,7 @@
 <div class="pay-wrap">
   <div class="pay-head">
     <div><h1>DigiDokaan Payments</h1><p>Live COD balances, deductions and order-level settlement ledger.</p></div>
-    <span class="pay-chip">Settlement data every 6 hours · reconciled with live tracking</span>
+    <span class="pay-chip">{% if payment_dashboard and payment_dashboard.refreshed_at %}Last successful refresh · {{ payment_dashboard.refreshed_at }}{% else %}Settlement data every 6 hours · reconciled with live tracking{% endif %}</span>
   </div>
   {% if payments_error %}
     <div class="pay-error" role="status">
@@ -76,6 +76,33 @@
       </div>
     {% endfor %}
   </div>
+
+  <section class="pay-panel" data-pay-panel="claim-review">
+    <div class="pay-panel-head">
+      <h2>Unsettled dispatched COD</h2>
+      <div class="pay-panel-actions"><span class="pay-count">{{ shipment_review.overdue|length }} for 30-day review</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-claim-review-body" title="Fold section"><span class="pay-chevron">⌄</span></button></div>
+    </div>
+    <div class="pay-panel-body" id="payment-claim-review-body">
+      <div style="padding:12px 17px">
+        <div>Oldest · <strong>{{ shipment_review.oldest.review_date if shipment_review.oldest else '—' }}</strong>{% if shipment_review.oldest %} ({{ shipment_review.oldest.date_source|lower }}){% endif %}</div>
+        <div>Most recent · <strong>{{ shipment_review.latest.review_date if shipment_review.latest else '—' }}</strong>{% if shipment_review.latest %} ({{ shipment_review.latest.date_source|lower }}){% endif %}</div>
+        <p class="pay-note">Review shipments without a confirmed paid COD cheque. Confirm the dispatch date and claim eligibility with DigiDokaan before filing. Returns to shipper are excluded.{% if shipment_review.missing_date %} {{ shipment_review.missing_date }} shipments have no usable date.{% endif %}</p>
+      </div>
+      {% if shipment_review.overdue %}
+      <div class="pay-table-wrap"><table class="pay-table">
+        <thead><tr><th>Tracking</th><th>Date used</th><th>Age</th><th>Courier status</th><th>Payment status</th><th>COD</th></tr></thead>
+        <tbody>{% for row in shipment_review.overdue %}<tr>
+          <td data-label="Tracking"><a href="/track/{{ row.tracking_no|urlencode }}">{{ row.tracking_no }}</a></td>
+          <td data-label="Date">{{ row.review_date }} <span class="muted">({{ row.date_source }})</span></td>
+          <td data-label="Age">{{ row.age }} days</td>
+          <td data-label="Courier status">{{ row.live_courier_status or row.order_status }}</td>
+          <td data-label="Payment status">{{ row.payment_status }}</td>
+          <td data-label="COD" class="money">PKR {{ row.cod|format_currency }}</td>
+        </tr>{% endfor %}</tbody>
+      </table></div>
+      {% endif %}
+    </div>
+  </section>
 
   <section class="pay-panel" data-pay-panel="cheques">
     <div class="pay-panel-head"><h2>Cheques and settlements</h2><div class="pay-panel-actions"><span class="pay-count">{{ payment_dashboard.cheques|length }} records</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-cheques-body" title="Fold section"><span class="pay-chevron">⌄</span></button></div></div>

@@ -367,7 +367,7 @@ def parse_date_for_sort(value):
         return datetime.fromisoformat(raw)
     except ValueError:
         pass
-    for fmt in ("%Y-%m-%d %H:%M:%S %z", "%b %d, %Y", "%Y-%m-%d"):
+    for fmt in ("%Y-%m-%d %H:%M:%S %z", "%b %d, %Y", "%Y-%m-%d", "%d-%m-%Y %I:%M %p", "%d-%m-%Y"):
         try:
             return datetime.strptime(raw, fmt)
         except ValueError:
@@ -2709,6 +2709,7 @@ def pending_orders():
 
 payment_refresh_lock = threading.Lock()
 payment_refresh_state = {"dashboard": None, "running": False, "error": "", "retry_at": 0.0}
+PAYMENT_SNAPSHOT_KEY = "digidokaan_verified_payments_v1"
 
 
 async def load_payment_dashboard():
@@ -2721,16 +2722,42 @@ async def load_payment_dashboard():
         live_statuses = await fetch_payment_live_tracking_statuses(client, payments)
     with tracking_refresh_lock:
         shopify_orders = list(order_details) if tracking_refresh_state.get("updated_at") else None
-    return build_digidokaan_payment_dashboard(
+    dashboard = build_digidokaan_payment_dashboard(
         payments, shopify_orders=shopify_orders, live_tracking_statuses=live_statuses,
     )
+    dispatch_dates = {
+        str(item["tracking_number"]).strip(): item["dispatched_at"]
+        for order in shopify_orders or []
+        for item in order.get("line_items", [])
+        if item.get("tracking_number") and item.get("dispatched_at")
+    }
+    for row in dashboard["shipments"]:
+        if not row.get("dispatch_date") and row["tracking_no"] in dispatch_dates:
+            row["dispatch_date"] = dispatch_dates[row["tracking_no"]]
+    return dashboard
 
 
 def refresh_payment_dashboard():
     dashboard = None
     error = ""
     try:
+        if payment_refresh_state["dashboard"] is None:
+            try:
+                cached = json.loads(get_app_setting(PAYMENT_SNAPSHOT_KEY) or "{}")
+            except (TypeError, ValueError):
+                cached = {}
+            if isinstance(cached, dict) and cached.get("refreshed_at") and cached.get("shipments"):
+                with payment_refresh_lock:
+                    payment_refresh_state["dashboard"] = cached
         dashboard = asyncio.run(load_payment_dashboard())
+        dashboard["refreshed_at"] = datetime.now(pytz.timezone("Asia/Karachi")).strftime("%d %b %Y, %H:%M PKT")
+        if dashboard["shipments"]:
+            # Cheque detail rows already have a separate durable cache.
+            cached_cheques = [
+                {key: value for key, value in cheque.items() if key != "shipments"}
+                for cheque in dashboard["cheques"]
+            ]
+            set_app_setting(PAYMENT_SNAPSHOT_KEY, json.dumps({**dashboard, "cheques": cached_cheques}))
     except Exception:
         app.logger.exception("Could not refresh DigiDokaan payments")
         error = "DigiDokaan payments could not be refreshed. Settlement data is incomplete or unavailable."
@@ -2760,6 +2787,7 @@ def payments_page():
     return render_template(
         "payments.html", payment_dashboard=state["dashboard"],
         payments_loading=state["running"], payments_error=state["error"],
+        shipment_review=build_unsettled_shipment_review((state["dashboard"] or {}).get("shipments", [])),
     )
 
 
@@ -2778,6 +2806,48 @@ def _payment_identifier(row, keys):
         if value:
             return value
     return ""
+
+
+def build_unsettled_shipment_review(shipments, today=None):
+    """List dispatched COD shipments that still need a paid-cheque match."""
+    pakistan = pytz.timezone("Asia/Karachi")
+    if today is None:
+        today = datetime.now(pakistan).date()
+    dated = []
+    missing_date = 0
+    for row in shipments:
+        if row["payment_status"] == "Paid" or row["cod"] <= 0 or not row["tracking_no"]:
+            continue
+        statuses = [row.get("order_status"), row.get("live_courier_status")]
+        if status_contains_any(statuses, RETURN_COURIER_MARKERS + (
+            "RETURN -", "RETURNED", "CANCELLED", "CANCELED",
+        )):
+            continue
+        if not status_contains_any(statuses, DISPATCH_COURIER_MARKERS + (
+            "DISPATCHED", "PICKED AT", "PICKED UP", "ARRIVED AT DESTINATION",
+            "PENDING AT DESTINATION", "FORWARDED", "INTER TRANSFER",
+        ) + FAILED_DELIVERY_MARKERS):
+            continue
+        date_source = "Dispatch date"
+        parsed = parse_date_for_sort(row.get("dispatch_date"))
+        if parsed == datetime.min:
+            date_source = "Order date"
+            parsed = parse_date_for_sort(row.get("order_date"))
+        if parsed == datetime.min:
+            missing_date += 1
+            continue
+        day = parsed.astimezone(pakistan).date() if parsed.tzinfo else parsed.date()
+        age = (today - day).days
+        dated.append({
+            **row, "review_date": day.isoformat(), "date_source": date_source, "age": age,
+        })
+    dated.sort(key=lambda row: row["review_date"])
+    return {
+        "oldest": dated[0] if dated else None,
+        "latest": dated[-1] if dated else None,
+        "overdue": [row for row in dated if row["age"] >= 30],
+        "missing_date": missing_date,
+    }
 
 
 async def fetch_payment_live_tracking_statuses(client, payments):
@@ -2861,6 +2931,9 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
             "order_status": str(row.get("order_status") or "").strip(), "price": 0.0, "rows": [],
         })
         group["rows"].append(row)
+        dispatch_date = _payment_identifier(row, ("dispatch_date", "dispatched_at", "pickup_date"))
+        if dispatch_date:
+            group["dispatch_date"] = dispatch_date
         group["price"] = max(group["price"], parse_money(row.get("price"), 0))
         for field, value in (("tracking_no", tracking), ("order_no", order_no), ("reference", str(row.get("external_reference_no") or "").strip()), ("order_date", str(row.get("order_date") or "").strip()), ("order_status", str(row.get("order_status") or "").strip())):
             if value:
