@@ -101,6 +101,7 @@ from tracking_resolver import (
 )
 from trax import is_trax_tracking_number
 from tcs import (
+    cached_public_tracking_history as cached_tcs_tracking_history,
     fetch_public_tracking_history as fetch_tcs_tracking_history,
     fetch_public_tracking_status as fetch_tcs_tracking_status,
     is_tcs_tracking_number,
@@ -1348,6 +1349,8 @@ def normalize_status_bucket(status):
         return "Picked From Shipper"
     if "ARRIVED AT ORIGIN" in upper:
         return "Arrived At Origin"
+    if "ARRIVED AT TCS FACILITY" in upper:
+        return "Arrived at TCS Facility"
     if "IN TRANSIT" in upper:
         return "Delivery In Transit"
     if upper == "BOOKED" or "CONSIGNMENT BOOKED" in upper:
@@ -1429,6 +1432,7 @@ FAILED_DELIVERY_MARKERS = (
     "CALL NOT ATTENDED", "UNTRACEABLE",
 )
 DISPATCH_COURIER_MARKERS = (
+    "ARRIVED AT TCS FACILITY", "PICKED UP",
     "PICKED FROM SHIPPER", "RIDER PICKED", "ARRIVED AT ORIGIN", "IN TRANSIT",
     "OUT FOR DELIVERY", "DELIVERY UNSUCCESSFUL", "DELIVERY FAILED", "DELIVERED",
     "RETURN - CONFIRM", "RETURN - IN TRANSIT", "RETURN - ARRIVED AT ORIGIN",
@@ -2491,12 +2495,9 @@ async def process_line_item(session, line_item, fulfillments):
                 tracking_details = "Booked"
                 tracking_source = "DigiDokaan"
             elif is_tcs_tracking_number(tracking_number):
-                # Shopify already confirms that this CN was booked. Publish the
-                # order immediately and let the post-publication background pass
-                # query TCS Direct. Waiting for TCS here can hold the entire
-                # dashboard at zero orders when its public tracker is slow.
-                tracking_details = "Booked"
-                tracking_source = "DigiDokaan / TCS"
+                history = cached_tcs_tracking_history(tracking_number)
+                tracking_details = history[-1]["ProcessDescForPortal"] if history else "Booked"
+                tracking_source = "TCS Direct" if history else "DigiDokaan / TCS"
             elif is_leopards_tracking_number(tracking_number):
                 tracking_details = "Booked"
                 tracking_source = "Leopards"
@@ -3186,7 +3187,7 @@ def build_payment_operational_metrics():
         buckets["all"].append(order)
         if statuses and statuses != {"Un-Booked"}:
             buckets["dispatched"].append(order)
-        if statuses & {"Booked", "Picked From Shipper", "Arrived At Origin", "Delivery In Transit", "Out For Delivery"}:
+        if statuses & {"Booked", "Picked From Shipper", "Arrived At Origin", "Arrived at TCS Facility", "Delivery In Transit", "Out For Delivery"}:
             buckets["in_transit"].append(order)
         if "Delivered" in statuses:
             buckets["delivered"].append(order)
@@ -3845,6 +3846,12 @@ def displayTracking(tracking_num):
             return await fetch_tracking_data(session, tracking_num)
 
     data = asyncio.run(async_func())
+    if is_tcs_tracking_number(tracking_num) and isinstance(data, list) and data and data[-1].get("TrackingSource") == "TCS Direct":
+        order, item = find_order_item_by_tracking_number(tracking_num)
+        if item is not None:
+            apply_courier_tracking_update(order, item, {
+                "status": data[-1]["ProcessDescForPortal"], "source": "TCS Direct", "history": data,
+            })
     return render_template(
         'trackingdata_alk.html',
         data=data if isinstance(data, list) else [],
@@ -4385,6 +4392,16 @@ async def revalidate_pending_trax_shipments(orders):
     return updated
 
 
+def apply_courier_tracking_update(order, item, result):
+    if not isinstance(result, dict) or not result.get("status"):
+        return False
+    item["status"] = result["status"]
+    item["tracking_source"] = result.get("source") or item.get("tracking_source") or ""
+    apply_followup_timeline_dates(item, result.get("history") or [])
+    order["status"] = aggregate_order_status(order.get("line_items") or [])
+    return True
+
+
 async def refresh_trax_tracking_for_orders(orders):
     """Reconcile all active courier rows after Shopify orders have been published."""
     lookups = []
@@ -4428,23 +4445,14 @@ async def refresh_trax_tracking_for_orders(orders):
                     }
                 return await fetch_resolved_tracking_snapshot(client, tracking_number)
 
+        async def refresh_item(order, item, tracking_number):
+            result = await lookup(tracking_number, item.get("tracking_source"))
+            return apply_courier_tracking_update(order, item, result)
+
         results = await asyncio.gather(*(
-            lookup(tracking_number, item.get("tracking_source")) for _order, item, tracking_number in lookups
+            refresh_item(order, item, tracking_number) for order, item, tracking_number in lookups
         ), return_exceptions=True)
-    updated = 0
-    touched_orders = set()
-    for (order, item, _tracking_number), result in zip(lookups, results):
-        if not isinstance(result, dict) or not result.get("status"):
-            continue
-        item["status"] = result["status"]
-        item["tracking_source"] = result.get("source") or item.get("tracking_source") or ""
-        apply_followup_timeline_dates(item, result.get("history") or [])
-        touched_orders.add(id(order))
-        updated += 1
-    for order in orders or []:
-        if id(order) in touched_orders:
-            order["status"] = aggregate_order_status(order.get("line_items") or [])
-    return updated
+    return sum(result is True for result in results)
 
 
 def build_pending_orders_mobile_data():

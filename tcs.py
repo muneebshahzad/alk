@@ -3,10 +3,12 @@ import ssl
 
 import certifi
 from aiohttp import ClientTimeout
+from tracking_resolver import tracking_history_latest_datetime
 
 
 _TCS_PUBLIC_BRIDGE = "https://www.tcsexpress.com/apibridge"
 _SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+_tracking_histories = {}
 
 
 def _clean_status(value):
@@ -57,12 +59,18 @@ async def _fetch_public_tracking_payload(session, tracking_number):
     return data
 
 
+def cached_public_tracking_history(tracking_number):
+    normalized = re.sub(r"\D", "", str(tracking_number or ""))
+    return _tracking_histories.get(normalized, [])
+
+
 async def fetch_public_tracking_history(session, tracking_number):
     """Normalize TCS's structured newest-first checkpoints chronologically."""
     normalized = re.sub(r"\D", "", str(tracking_number or ""))
     data = await _fetch_public_tracking_payload(session, normalized)
+    previous = cached_public_tracking_history(normalized)
     if not data:
-        return []
+        return previous
     shipment = next((row for row in data.get("shipmentinfo") or [] if isinstance(row, dict)), {})
     history = []
     for event in reversed(data.get("checkpoints") or []):
@@ -77,6 +85,13 @@ async def fetch_public_tracking_history(session, tracking_number):
             "ConsigneeCity": str(shipment.get("destination") or "").strip(),
             "TrackingSource": "TCS Direct",
         })
+    if not history:
+        return previous
+    previous_date = tracking_history_latest_datetime(previous)
+    latest_date = tracking_history_latest_datetime(history)
+    if previous_date and (not latest_date or latest_date < previous_date):
+        return previous
+    _tracking_histories[normalized] = history
     return history
 
 

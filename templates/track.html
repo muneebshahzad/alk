@@ -484,7 +484,7 @@
       {% elif s == 'Partially Delivered' %}{% set badge_cls = 'sb-partial' %}{% set dot_col = '#f6c23e' %}
       {% elif s == 'Out For Delivery' %}{% set badge_cls = 'sb-ofd' %}{% set dot_col = '#f6c23e' %}
       {% elif s == 'Need Attention' %}{% set badge_cls = 'sb-attention' %}{% set dot_col = '#f6c23e' %}
-      {% elif s == 'Mixed Status' %}{% set badge_cls = 'sb-mixed' %}{% set dot_col = '#36b9cc' %}
+      {% elif s in ['Mixed Status', 'Arrived at TCS Facility'] %}{% set badge_cls = 'sb-mixed' %}{% set dot_col = '#36b9cc' %}
       {% else %}{% set badge_cls = 'sb-return' %}{% set dot_col = '#e74a3b' %}{% endif %}
 
       <div class="card" id="order-card-{{ order.id }}"
@@ -833,6 +833,7 @@ function normalizeStatusBucket(status) {
   if (upper === 'DELIVERED' || upper.startsWith('DELIVERED ')) return 'Delivered';
   if (upper.includes('PICKED FROM SHIPPER') || upper.includes('RIDER PICKED') || upper.includes('PICKED UP')) return 'Picked From Shipper';
   if (upper.includes('ARRIVED AT ORIGIN')) return 'Arrived At Origin';
+  if (upper.includes('ARRIVED AT TCS FACILITY')) return 'Arrived at TCS Facility';
   if (upper.includes('IN TRANSIT')) return 'Delivery In Transit';
   if (upper === 'BOOKED' || upper.includes('CONSIGNMENT BOOKED')) return 'Booked';
   if (upper === 'UN-BOOKED' || upper === 'UNBOOKED') return 'Un-Booked';
@@ -853,7 +854,7 @@ function statusBadgeMeta(status) {
   if (bucket === 'Partially Delivered') return { cls: 'sb-partial', dot: '#f6c23e', label: bucket };
   if (bucket === 'Out For Delivery') return { cls: 'sb-ofd', dot: '#f6c23e', label: bucket };
   if (bucket === 'Need Attention') return { cls: 'sb-attention', dot: '#f6c23e', label: bucket };
-  if (bucket === 'Mixed Status') return { cls: 'sb-mixed', dot: '#36b9cc', label: bucket };
+  if (bucket === 'Mixed Status' || bucket === 'Arrived at TCS Facility') return { cls: 'sb-mixed', dot: '#36b9cc', label: bucket };
   return { cls: 'sb-return', dot: '#e74a3b', label: bucket || 'Un-Booked' };
 }
 

@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from tcs import fetch_public_tracking_history, fetch_public_tracking_status, is_tcs_tracking_number
 
@@ -37,6 +38,14 @@ class _Session:
 
 
 class TCSTrackingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_or_older_response_keeps_the_last_scan(self):
+        arrival = {"checkpoints": [{"status": "Arrived at TCS Facility", "datetime": "Tuesday Dec 8, 2026 19:26"}]}
+        earlier = {"checkpoints": [{"status": "Booked", "datetime": "Tuesday Dec 8, 2026 17:39"}]}
+        with patch("tcs._fetch_public_tracking_payload", AsyncMock(side_effect=[arrival, earlier, None])):
+            for _ in range(3):
+                history = await fetch_public_tracking_history(_Session(), "173021104692")
+                self.assertEqual(history[-1]["ProcessDescForPortal"], "Arrived at TCS Facility")
+
     def test_tcs_cn_shape(self):
         self.assertTrue(is_tcs_tracking_number("173019564522"))
         self.assertFalse(is_tcs_tracking_number("123456789012"))

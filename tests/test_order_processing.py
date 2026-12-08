@@ -61,12 +61,14 @@ class OrderProcessingTests(unittest.TestCase):
 
     def test_tcs_fulfillment_does_not_block_initial_order_load(self):
         calls = []
+        cached_history = []
 
         async def fetch_tracking_status(_session, tracking):
             calls.append(tracking)
             return "Delivered"
 
         namespace = {
+            "cached_tcs_tracking_history": lambda _number: cached_history,
             "fetch_digidokaan_tracking_status": fetch_tracking_status,
             "fetch_tracking_status": fetch_tracking_status,
             "clean_tracking_status_label": lambda value: value,
@@ -88,6 +90,10 @@ class OrderProcessingTests(unittest.TestCase):
 
         self.assertEqual(rows[0]["status"], "Booked")
         self.assertEqual(rows[0]["tracking_source"], "DigiDokaan / TCS")
+        cached_history.append({"ProcessDescForPortal": "Arrived at TCS Facility"})
+        rows = asyncio.run(namespace["process_line_item"](None, line_item, [fulfillment]))
+        self.assertEqual(rows[0]["status"], "Arrived at TCS Facility")
+        self.assertEqual(rows[0]["tracking_source"], "TCS Direct")
         self.assertEqual(calls, [])
 
     def test_limiter_can_be_used_by_repeated_refresh_event_loops(self):

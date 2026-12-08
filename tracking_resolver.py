@@ -11,6 +11,7 @@ _resolved_history_cache = {}
 _DATE_FORMATS = (
     "%Y-%m-%d %H:%M:%S", "%d/%m/%Y %I:%M %p", "%d/%m/%Y %H:%M:%S",
     "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%d", "%d/%m/%Y",
+    "%A %b %d, %Y %H:%M",
 )
 
 
