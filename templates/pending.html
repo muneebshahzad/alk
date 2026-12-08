@@ -95,10 +95,18 @@
   <div class="pending-topbar">
     <span class="pending-title">Pending Orders</span>
     <div style="flex:1"></div>
-    <span style="font-size:11px;color:#858796;">{{ all_orders|length }} order{{ '' if all_orders|length == 1 else 's' }} waiting</span>
+    {% if pending_ready %}<span style="font-size:11px;color:#858796;">{{ all_orders|length }} order{{ '' if all_orders|length == 1 else 's' }} waiting</span>{% endif %}
   </div>
 
   <div class="pending-scroll">
+    {% if pending_loading or pending_failed %}
+      <div class="section-card empty-state" role="status">
+        {% if pending_loading %}Refreshing pending orders…{% else %}Pending orders could not be refreshed.{% endif %}
+        {% if pending_ready %} Showing the last successful refresh.{% endif %}
+        {% if pending_ready or not pending_loading %}<a href="{{ request.full_path.rstrip('?') }}">Reload page</a>{% endif %}
+      </div>
+    {% endif %}
+    {% if pending_ready %}
     <div class="stats-grid">
       <div class="stat-card"><div class="stat-icon" style="background:rgba(78,115,223,0.1)">📋</div><div><div class="stat-label">Orders</div><div class="stat-value" style="color:#4e73df">{{ all_orders|length }}</div></div></div>
       <div class="stat-card"><div class="stat-icon" style="background:rgba(28,200,138,0.1)">📦</div><div><div class="stat-label">Unique Items</div><div class="stat-value" style="color:#1cc88a">{{ pending_items|length }}</div></div></div>
@@ -297,9 +305,14 @@
         <div class="empty-state" id="orderFilterEmpty" hidden>No orders match the selected status filters.</div>
       </div>
     </div>
+    {% endif %}
   </div>
 </div>
 
+{% if pending_loading and not pending_ready %}
+<script>setTimeout(() => window.location.reload(), 5000);</script>
+{% endif %}
+{% if pending_ready %}
 <script>
   const vendorStorageKey = 'sleekspace_vendor_list_v1';
   const pendingFilterStorageKey = 'alkaramat_pending_visibility_v1';
@@ -814,4 +827,5 @@
   renderVendorItems();
   initializePendingFilters();
 </script>
+{% endif %}
 {% endblock %}

@@ -2668,10 +2668,44 @@ async def process_order(session, order):
 
 
 
+pending_refresh_lock = threading.Lock()
+pending_refresh_state = {"snapshot": None, "running": False, "failed": False, "retry_at": 0.0}
+
+
+def refresh_pending_dashboard():
+    snapshot = None
+    try:
+        snapshot = build_pending_items_table_data()
+    except Exception:
+        app.logger.exception("Could not refresh pending orders")
+    finally:
+        with pending_refresh_lock:
+            if snapshot is not None:
+                pending_refresh_state["snapshot"] = snapshot
+            pending_refresh_state.update(
+                running=False, failed=snapshot is None, retry_at=time.monotonic() + 30,
+            )
+
+
 @app.route('/pending')
 def pending_orders():
-    all_orders, pending_items, summary = build_pending_items_table_data()
-    return render_template('pending.html', all_orders=all_orders, pending_items=pending_items, summary=summary)
+    with tracking_refresh_lock:
+        initial_sync = tracking_refresh_state["running"] and not tracking_refresh_state["updated_at"]
+    with pending_refresh_lock:
+        if not initial_sync and not pending_refresh_state["running"] and time.monotonic() >= pending_refresh_state["retry_at"]:
+            pending_refresh_state["running"] = True
+            try:
+                threading.Thread(target=refresh_pending_dashboard, daemon=True).start()
+            except RuntimeError:
+                app.logger.exception("Could not start pending orders refresh")
+                pending_refresh_state.update(running=False, failed=True, retry_at=time.monotonic() + 30)
+        state = pending_refresh_state.copy()
+    all_orders, pending_items, summary = state["snapshot"] or ([], [], {})
+    return render_template(
+        "pending.html", all_orders=all_orders, pending_items=pending_items, summary=summary,
+        pending_ready=state["snapshot"] is not None, pending_loading=initial_sync or state["running"],
+        pending_failed=state["failed"],
+    )
 
 
 payment_refresh_lock = threading.Lock()
