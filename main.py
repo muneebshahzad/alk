@@ -1335,7 +1335,10 @@ def normalize_status_bucket(status):
     upper = re.sub(r"^SHIPMENT(?:\s*[-–—:]\s*|\s+)(?=\S)", "", upper).strip()
     if "PARTIALLY DELIVERED" in upper:
         return "Partially Delivered"
-    if "RETURNED TO SHIPPER" in upper or "DELIVERED TO SHIPPER" in upper or "RETURN DELIVERED" in upper:
+    if upper == "RETURNED" or any(marker in upper for marker in (
+        "RETURNED TO SHIPPER", "DELIVERED TO SHIPPER", "RETURN DELIVERED",
+        "RETURNED TO SENDER", "RETURN COMPLETED", "RTO DELIVERED",
+    )):
         return "RETURNED TO SHIPPER"
     if "BEING RETURN" in upper or "OUT FOR RETURN" in upper or "RETURN SUBMISSION" in upper:
         return "Being Return"
@@ -2711,7 +2714,7 @@ def pending_orders():
 
 payment_refresh_lock = threading.Lock()
 payment_refresh_state = {"dashboard": None, "running": False, "error": "", "retry_at": 0.0}
-PAYMENT_SNAPSHOT_KEY = "digidokaan_verified_payments_v1"
+PAYMENT_SNAPSHOT_KEY = "digidokaan_verified_payments_v2"
 
 
 async def load_payment_dashboard():
@@ -3007,10 +3010,13 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
     total_withholding_tax = round(sum(row["withholding_tax"] for row in shipments), 2)
     total_deductions = round(total_courier_deductions + total_withholding_tax, 2)
     paid_shipments = [row for row in shipments if row["payment_status"] == "Paid"]
-    delivered_shipments = [
-        row for row in shipments
-        if normalize_status_bucket(row.get("order_status", "")) == "Delivered"
-    ]
+    for row in shipments:
+        reported = normalize_status_bucket(row.get("order_status"))
+        courier = normalize_status_bucket(row.get("live_courier_status"))
+        if "RETURNED TO SHIPPER" in {reported, courier}:
+            row["reconciled_status"] = "RETURNED TO SHIPPER"
+        else:
+            row["reconciled_status"] = "Delivered" if "Delivered" in {reported, courier} else reported
     deducted_shipments = [row for row in shipments if row["deductions"] > 0]
     courier_deducted_shipments = [row for row in shipments if row["courier_deductions"] > 0]
     tax_deducted_shipments = [row for row in shipments if row["withholding_tax"] > 0]
@@ -3068,15 +3074,15 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
     gross_cod = round(sum(row.get("price", 0) or row.get("cod", 0) for row in gross_shipments), 2)
     dispatched_count = len(shipments)
     gross_count = len(gross_shipments)
+    delivered_shipments = [row for row in shipments if row["reconciled_status"] == "Delivered"]
     ready_shipments = [row for row in delivered_shipments if row["payment_status"] != "Paid"]
     stale_delivered_shipments = [
         row for row in shipments
-        if normalize_status_bucket(row.get("live_courier_status")) == "Delivered"
+        if row["reconciled_status"] == "Delivered"
+        and normalize_status_bucket(row.get("live_courier_status")) == "Delivered"
         and normalize_status_bucket(row.get("order_status")) != "Delivered"
     ]
-    unpaid_stale_delivered_shipments = [
-        row for row in stale_delivered_shipments if row["payment_status"] != "Paid"
-    ]
+    returned_tracking = {row["tracking_no"] for row in shipments if row["reconciled_status"] == "RETURNED TO SHIPPER"}
     paid_tracking = {str(row.get("tracking_no") or "").strip() for row in paid_shipments if row.get("tracking_no")}
     paid_references = {
         str(row.get("reference") or row.get("order_no") or "").strip()
@@ -3087,13 +3093,9 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
         str(row.get("reference") or row.get("order_no") or "").strip()
         for row in shipments if row.get("reference") or row.get("order_no")
     }
-    # Outstanding is every shipment known to be delivered but not linked to a
-    # paid COD cheque. This includes direct-courier deliveries whose status in
-    # DigiDokaan is stale. Ready-for-payout is a state inside this population,
-    # not an additional amount to add on top of it.
-    live_outstanding_rows = ready_shipments + unpaid_stale_delivered_shipments
-    live_outstanding_value = round(sum(max(row["cod"], 0) for row in live_outstanding_rows), 2)
-    live_outstanding_count = len(live_outstanding_rows)
+    # Ready for payout is a separate provider balance without shipment-level matching.
+    live_outstanding_value = round(sum(max(row["cod"], 0) for row in ready_shipments), 2)
+    live_outstanding_count = len(ready_shipments)
     reconciled_ready_rows = set()
     if shopify_orders is not None:
         for order in shopify_orders or []:
@@ -3111,7 +3113,7 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
             }
             if not tracking_numbers or reference in paid_references or tracking_numbers.issubset(paid_tracking):
                 continue
-            unsettled_tracking = tracking_numbers - paid_tracking
+            unsettled_tracking = tracking_numbers - paid_tracking - returned_tracking
             if not unsettled_tracking:
                 continue
             amount = parse_money(order.get("current_total_price", order.get("total_price", 0)), 0)
@@ -3144,33 +3146,29 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
         ready_for_payout_value = parse_money(ready_for_payout_value)
     else:
         ready_for_payout_value = None
-    stale_delivered_value = round(sum(max(row.get("cod", 0), 0) for row in stale_delivered_shipments), 2)
-    shipment_gross_value = lambda row: max(row.get("price", 0) or row.get("cod", 0), 0)
-    returned_shipments = [
-        row for row in shipments
-        if normalize_status_bucket(row.get("order_status")) == "RETURNED TO SHIPPER"
+    def gross_value(rows):
+        return round(sum(row["price"] or row["cod"] for row in rows), 2)
+
+    delivered_cod_rows = [row for row in gross_shipments if row["reconciled_status"] == "Delivered"]
+    returned_cod_rows = [row for row in gross_shipments if row["reconciled_status"] == "RETURNED TO SHIPPER"]
+    undelivered_cod_rows = [
+        row for row in gross_shipments if row["reconciled_status"] not in {"Delivered", "RETURNED TO SHIPPER"}
     ]
-    delivered_value = round(sum(shipment_gross_value(row) for row in delivered_shipments), 2)
-    returned_value = round(sum(shipment_gross_value(row) for row in returned_shipments), 2)
-    undelivered_value = round(max(gross_cod - delivered_value - returned_value, 0), 2)
-    undelivered_count = sum(
-        normalize_status_bucket(row.get("order_status")) not in {"Delivered", "RETURNED TO SHIPPER"}
-        for row in gross_shipments
-    )
+    stale_cod_rows = [row for row in stale_delivered_shipments if row["price"] > 0 or row["cod"] > 0]
     cards = [
-        {"label": "Gross COD", "value": gross_cod, "count": gross_count, "note": "dispatched shipments"},
+        {"label": "Gross COD", "value": gross_cod, "count": gross_count, "note": "COD shipments across delivered, returned and other statuses"},
         {"label": "Total shipments", "value": dispatched_count, "count": dispatched_count, "note": f"PKR {gross_cod:,.2f} combined gross COD", "count_primary": True},
-        {"label": "Payment received", "value": received, "count": len(paid_shipments), "note": "shipments explicitly linked to paid cheques"},
+        {"label": "Payment received", "value": received, "count": len(paid_shipments), "note": "shipments linked to paid cheques, net of recorded deductions"},
         {"label": "Outstanding payment", "value": live_outstanding_value, "count": live_outstanding_count, "note": "all actual delivered COD orders without a paid-cheque match"},
         {"label": "Ready for payout", "value": ready_for_payout_value, "count": None, "note": "DigiDokaan API reported ready-to-pay balance"},
-        {"label": "Delivered actual, DigiDokaan stale", "value": stale_delivered_value, "count": len(stale_delivered_shipments), "note": "direct courier says Delivered while DigiDokaan still shows an older status"},
+        {"label": "Delivered actual, DigiDokaan stale", "value": gross_value(stale_cod_rows), "count": len(stale_cod_rows), "note": "courier-confirmed shipments already included in Delivered COD"},
         {"label": "Courier deductions", "value": total_courier_deductions, "count": len(courier_deducted_shipments), "note": "delivery, insurance, reserve and other courier charges"},
         {"label": "Withholding tax", "value": total_withholding_tax, "count": len(tax_deducted_shipments), "note": "sales-tax and income-tax deductions"},
         {"label": "Total deductions", "value": total_deductions, "count": len(deducted_shipments), "note": "courier deductions plus withholding tax"},
-        {"label": "Effective deduction", "value": (total_deductions / gross_cod * 100) if gross_cod else 0, "count": len(deducted_shipments), "note": "percent of gross COD", "percent": True},
-        {"label": "Delivered COD", "value": delivered_value, "count": len(delivered_shipments), "note": "delivered shipments"},
-        {"label": "Returned value", "value": returned_value, "count": len(returned_shipments), "note": "shipments returned to shipper"},
-        {"label": "Undelivered value", "value": undelivered_value, "count": undelivered_count, "note": "COD shipments neither delivered nor returned in DigiDokaan"},
+        {"label": "Effective deduction", "value": (total_deductions / gross_cod * 100) if gross_cod else 0, "count": None, "note": "of gross COD", "percent": True},
+        {"label": "Delivered COD", "value": gross_value(delivered_cod_rows), "count": len(delivered_cod_rows), "note": "COD shipments delivered, including courier-confirmed updates"},
+        {"label": "Returned value", "value": gross_value(returned_cod_rows), "count": len(returned_cod_rows), "note": "COD shipments returned to shipper"},
+        {"label": "Undelivered value", "value": gross_value(undelivered_cod_rows), "count": len(undelivered_cod_rows), "note": "COD shipments without confirmed delivery or completed return"},
         {"label": "Settlement API balance", "value": ledger_balance, "count": None, "note": "Reported by DigiDokaan’s settlement API. Merchant Ledger balance is shown in DigiDokaan."},
     ]
     return {"cards": cards, "shipments": shipments, "cheques": combined_cheques}

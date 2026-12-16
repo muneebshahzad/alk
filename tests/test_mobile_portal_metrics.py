@@ -8,6 +8,7 @@ tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text())
 wanted = {
     "normalize_scan_term", "scan_term_candidates", "build_payment_operational_metrics",
     "_digidokaan_rows", "_payment_identifier", "build_digidokaan_payment_dashboard",
+    "normalize_status_bucket", "is_delivered_status",
 }
 functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in wanted]
 
@@ -26,15 +27,10 @@ def parse_int(value, default=0):
         return int(default)
 
 
-def normalize_status_bucket(value):
-    return value or "Un-Booked"
-
-
 namespace = {
     "re": re,
     "parse_money": parse_money,
     "parse_int": parse_int,
-    "normalize_status_bucket": normalize_status_bucket,
     "PAID_FINANCIAL_STATUSES": {"paid", "partially_paid"},
     "is_digidokaan_tracking_number": lambda value: str(value or "").startswith("223"),
     "is_tcs_tracking_number": lambda value: str(value or "").startswith("173"),
@@ -155,13 +151,16 @@ class MobilePortalMetricsTests(unittest.TestCase):
         cards = {item["label"]: item for item in dashboard["cards"]}
         self.assertEqual(cards["Outstanding payment"]["value"], 7499)
         self.assertEqual(cards["Outstanding payment"]["count"], 1)
+        self.assertEqual(cards["Delivered COD"]["value"], 7499)
+        self.assertEqual(cards["Undelivered value"]["value"], 0)
 
     def test_returned_and_undelivered_values_reconcile_to_gross_cod(self):
         payments = {
             "balance": {},
             "ledger": {"data": [
                 {"tracking_no": "D1", "order_status": "Delivered", "price": 5000, "payment_type": "COD", "amount": 5000},
-                {"tracking_no": "R1", "order_status": "RETURNED TO SHIPPER", "price": 3000, "payment_type": "COD", "amount": 3000},
+                {"tracking_no": "R1", "order_status": "Returned", "price": 3000, "payment_type": "COD", "amount": 3000},
+                {"tracking_no": "R2", "order_status": "Delivery In Transit", "price": 1000, "payment_type": "COD", "amount": 1000},
                 {"tracking_no": "T1", "order_status": "Delivery In Transit", "price": 2000, "payment_type": "COD", "amount": 2000},
                 {"tracking_no": "D0", "order_status": "Delivered", "payment_type": "COD", "amount": 0},
                 {"tracking_no": "R0", "order_status": "RETURNED TO SHIPPER", "payment_type": "COD", "amount": 0},
@@ -169,11 +168,15 @@ class MobilePortalMetricsTests(unittest.TestCase):
             "cheques": [],
         }
 
-        cards = {card["label"]: card for card in namespace["build_digidokaan_payment_dashboard"](payments)["cards"]}
+        dashboard = namespace["build_digidokaan_payment_dashboard"](
+            payments, live_tracking_statuses={"R1": "Delivered", "R2": "Returned to Shipper"}
+        )
+        cards = {card["label"]: card for card in dashboard["cards"]}
 
-        self.assertEqual(cards["Gross COD"]["value"], 10000)
+        self.assertEqual(cards["Gross COD"]["value"], 11000)
         self.assertEqual(cards["Delivered COD"]["value"], 5000)
-        self.assertEqual(cards["Returned value"]["value"], 3000)
+        self.assertEqual(cards["Returned value"]["value"], 4000)
+        self.assertEqual(cards["Outstanding payment"]["value"], 5000)
         self.assertEqual(cards["Undelivered value"]["value"], 2000)
         self.assertEqual(cards["Undelivered value"]["count"], 1)
         self.assertIsNone(cards["Ready for payout"]["value"])
