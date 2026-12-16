@@ -127,7 +127,7 @@
         <td data-label="Order"><strong>{{ row.order_no or '—' }}</strong></td><td data-label="Reference">{{ row.reference or '—' }}</td><td data-label="Tracking">{{ row.tracking_no or '—' }}</td><td data-label="Date">{{ row.order_date or '—' }}</td>
         <td data-label="Courier status"><span class="status">{{ row.order_status or '—' }}</span>{% if row.live_courier_status and row.live_courier_status|lower != (row.order_status or '')|lower %}<div class="live-mismatch">Courier tracking: {{ row.live_courier_status }}</div>{% endif %}</td>
         <td data-label="Payment status"><span class="status {% if row.payment_status == 'Paid' %}paid{% elif row.payment_status == 'Pending cheque' %}pending{% else %}unpaid{% endif %}">{{ row.payment_status }}</span></td>
-        <td data-label="Cheque">{{ row.cheque_no or '—' }}{% if row.cheque_status %}<div class="muted">{{ row.cheque_status }}</div>{% endif %}</td>
+        <td data-label="Cheque">{{ row.cheque_no or '—' }}{% if row.cheque_status or row.payment_entry_type %}<div class="muted">{{ row.payment_entry_type or '' }}{% if row.cheque_status and row.payment_entry_type %} · {% endif %}{{ row.cheque_status }}</div>{% endif %}</td>
         <td data-label="COD" class="money">PKR {{ row.cod|format_currency }}</td><td data-label="Deductions" class="money">PKR {{ row.deductions|format_currency }}</td><td data-label="Net balance" class="money">PKR {{ row.net|format_currency }}</td>
       </tr>{% endfor %}
     </tbody></table></div>

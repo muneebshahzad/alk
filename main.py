@@ -2714,7 +2714,7 @@ def pending_orders():
 
 payment_refresh_lock = threading.Lock()
 payment_refresh_state = {"dashboard": None, "running": False, "error": "", "retry_at": 0.0}
-PAYMENT_SNAPSHOT_KEY = "digidokaan_verified_payments_v2"
+PAYMENT_SNAPSHOT_KEY = "digidokaan_verified_payments_v3"
 
 
 async def load_payment_dashboard():
@@ -2891,19 +2891,13 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
     ledger = payments.get("ledger") or {}
     ledger_rows = _digidokaan_rows(ledger)
     cheque_rows = payments.get("cheques") if isinstance(payments.get("cheques"), list) else []
-    shipment_keys = ("tracking_no", "tracking_number", "consignment_no", "order_no", "external_reference_no", "reference_no")
     cheque_keys = ("cheque_no", "cheque_number", "settlement_id", "payment_id", "batch_id")
 
     cheque_by_id = {}
-    cheque_by_shipment = {}
     for cheque in cheque_rows:
         cheque_id = _payment_identifier(cheque, cheque_keys)
         if cheque_id:
             cheque_by_id[cheque_id.casefold()] = cheque
-        for key in shipment_keys:
-            value = str(cheque.get(key) or "").strip()
-            if value:
-                cheque_by_shipment[value.casefold()] = cheque
 
     # Cheque details contain the paid shipment ledger lines. Merge them into
     # the open ledger and annotate duplicates, instead of adding their COD and
@@ -2944,7 +2938,8 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
             if value:
                 group[field] = value
 
-    paid_words = ("cleared", "completed", "disbursed", "transferred", "success")
+    cod_entry_types = {"COD", "COD PAYMENT", "CASH ON DELIVERY"}
+    paid_statuses = {"paid", "cleared", "completed", "disbursed", "transferred", "success"}
     pending_words = ("pending", "ready", "processing", "generated", "issued", "scheduled")
     shipments = []
     for group in grouped.values():
@@ -2952,9 +2947,10 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
         deductions = 0.0
         courier_deductions = 0.0
         withholding_tax = 0.0
-        payment_cheque = None
         payment_cheque_id = ""
-        ledger_cheque_status = ""
+        settlement_status = ""
+        payment_entry_type = ""
+        confirmed_cod_match = False
         entry_types = []
         for row in group.pop("rows"):
             entry_type = str(row.get("payment_type") or row.get("payment_mode") or "").strip().upper()
@@ -2962,7 +2958,7 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
                 entry_types.append(entry_type)
             amount = parse_money(row.get("amount"), 0)
             charge = parse_money(row.get("sub_amount"), 0)
-            if "COD" in entry_type:
+            if entry_type in cod_entry_types:
                 cod += amount
             else:
                 deduction_value = abs(charge) if charge else (abs(amount) if amount < 0 else 0.0)
@@ -2972,17 +2968,24 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
                 else:
                     courier_deductions += deduction_value
             row_cheque_id = _payment_identifier(row, cheque_keys)
-            if row_cheque_id and "COD" in entry_type:
+            if row_cheque_id and entry_type in cod_entry_types and amount > 0:
+                cheque = cheque_by_id.get(row_cheque_id.casefold(), {})
+                row_status = str(
+                    cheque.get("status") or cheque.get("settlement_status") or
+                    row.get("cheque_status") or row.get("settlement_status") or row.get("payment_status") or ""
+                ).strip()
+                row_is_paid = row_status.casefold() in paid_statuses
+                if confirmed_cod_match and not row_is_paid:
+                    continue
                 payment_cheque_id = row_cheque_id
-                payment_cheque = cheque_by_id.get(row_cheque_id.casefold()) or payment_cheque
-                ledger_cheque_status = str(row.get("cheque_status") or row.get("settlement_status") or row.get("payment_status") or "").strip() or ledger_cheque_status
-        settlement_status = str((payment_cheque or {}).get("status") or (payment_cheque or {}).get("settlement_status") or ledger_cheque_status).strip()
+                settlement_status = row_status
+                payment_entry_type = entry_type
+                confirmed_cod_match = row_is_paid
         normalized_status = settlement_status.casefold()
-        explicitly_paid = bool(re.search(r"\bpaid\b", normalized_status)) or any(word in normalized_status for word in paid_words)
         explicitly_unpaid = "unpaid" in normalized_status or "not paid" in normalized_status
         if explicitly_unpaid:
             payment_status = "Not paid"
-        elif payment_cheque_id and explicitly_paid:
+        elif confirmed_cod_match:
             payment_status = "Paid"
         elif payment_cheque_id:
             payment_status = "Pending cheque" if not normalized_status or any(word in normalized_status for word in pending_words) else "Unconfirmed"
@@ -3000,6 +3003,7 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
             "withholding_tax": round(withholding_tax, 2),
             "net": round(effective_cod - deductions, 2), "entry_types": ", ".join(entry_types),
             "cheque_no": payment_cheque_id, "cheque_status": settlement_status,
+            "payment_entry_type": payment_entry_type,
             "live_courier_status": str((live_tracking_statuses or {}).get(group.get("tracking_no")) or "").strip(),
             "payment_status": payment_status,
         })
@@ -3059,7 +3063,7 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
                 entry_type = str(row.get("payment_type") or row.get("payment_mode") or "").strip().upper()
                 amount = parse_money(row.get("amount"), 0)
                 charge = parse_money(row.get("sub_amount"), 0)
-                if "COD" in entry_type:
+                if entry_type in cod_entry_types:
                     cheque_cod += amount
                 elif amount < 0 and not charge:
                     cheque_deductions += abs(amount)
@@ -3162,7 +3166,6 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
     ]
     stale_cod_rows = [row for row in stale_delivered_shipments if row["price"] > 0 or row["cod"] > 0]
     stale_paid_cod = gross_value(row for row in stale_cod_rows if row["payment_status"] == "Paid")
-    stale_unmatched_cod = gross_value(row for row in stale_cod_rows if row["payment_status"] != "Paid")
     cards = [
         {"label": "Gross COD", "value": gross_cod, "count": gross_count, "note": "COD shipments across delivered, returned and other statuses"},
         {"label": "Total shipments", "value": dispatched_count, "count": dispatched_count, "note": f"PKR {gross_cod:,.2f} combined gross COD", "count_primary": True},
@@ -3174,9 +3177,11 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
              ("Other delivered COD", round(live_outstanding_value - stale_outstanding, 2)),
          ]},
         {"label": "Ready for payout", "value": ready_for_payout_value, "count": None, "note": "DigiDokaan API reported ready-to-pay balance"},
-        {"label": "Delivered actual, DigiDokaan stale", "value": gross_value(stale_cod_rows), "count": len(stale_cod_rows),
-         "note": "courier-confirmed shipments already included in Delivered COD",
-         "breakdown": [("Matched to paid COD cheques", stale_paid_cod), ("No confirmed paid cheque", stale_unmatched_cod)]},
+        {"label": "Unsettled delivered · DigiDokaan stale", "value": stale_outstanding,
+         "count": sum(row["payment_status"] != "Paid" for row in stale_cod_rows),
+         "note": "courier-confirmed shipments included in Outstanding Payment",
+         "breakdown": [("All stale deliveries (gross COD)", gross_value(stale_cod_rows)),
+                       ("Paid-cheque matches excluded (gross COD)", stale_paid_cod)]},
         {"label": "Courier deductions", "value": total_courier_deductions, "count": len(courier_deducted_shipments), "note": "delivery, insurance, reserve and other courier charges"},
         {"label": "Withholding tax", "value": total_withholding_tax, "count": len(tax_deducted_shipments), "note": "sales-tax and income-tax deductions"},
         {"label": "Total deductions", "value": total_deductions, "count": len(deducted_shipments), "note": "courier deductions plus withholding tax"},

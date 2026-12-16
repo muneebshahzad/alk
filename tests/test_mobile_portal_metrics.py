@@ -94,6 +94,9 @@ class MobilePortalMetricsTests(unittest.TestCase):
             "ledger": {"data": [
                 {"tracking_no": "173020134578", "order_status": "Delivered", "price": 4950, "payment_type": "COD", "amount": 4950},
                 {"tracking_no": "173020134578", "order_status": "Delivered", "payment_type": "DC", "sub_amount": 198, "cheque_no": "DC-CHEQUE"},
+                {"tracking_no": "173020134578", "payment_type": "COD SERVICE FEE", "amount": 50, "cheque_no": "DC-CHEQUE"},
+                {"tracking_no": "173020134578", "payment_type": "COD SALES TAX", "amount": 30, "cheque_no": "DC-CHEQUE"},
+                {"tracking_no": "173020134578", "payment_type": "COD", "amount": 0, "cheque_no": "DC-CHEQUE"},
             ]},
             "cheques": [{"cheque_no": "DC-CHEQUE", "status": "Paid", "shipments": {"data": []}}],
         }
@@ -101,6 +104,7 @@ class MobilePortalMetricsTests(unittest.TestCase):
         shipment = namespace["build_digidokaan_payment_dashboard"](payments)["shipments"][0]
 
         self.assertEqual(shipment["payment_status"], "No confirmed cheque match")
+        self.assertEqual(shipment["payment_entry_type"], "")
         self.assertEqual(shipment["cheque_no"], "")
 
     def test_only_cod_payment_cheque_marks_shipment_paid(self):
@@ -144,7 +148,7 @@ class MobilePortalMetricsTests(unittest.TestCase):
             payments,
             live_tracking_statuses={"22331570686328": "Delivered"},
         )
-        card = next(card for card in dashboard["cards"] if card["label"] == "Delivered actual, DigiDokaan stale")
+        card = next(card for card in dashboard["cards"] if card["label"] == "Unsettled delivered · DigiDokaan stale")
 
         self.assertEqual(card["count"], 1)
         self.assertEqual(card["value"], 7499)
@@ -167,10 +171,10 @@ class MobilePortalMetricsTests(unittest.TestCase):
             payments, live_tracking_statuses={"T1": "Delivered", "T2": "Delivered"}
         )
         cards = {card["label"]: card for card in dashboard["cards"]}
-        stale = cards["Delivered actual, DigiDokaan stale"]
+        stale = cards["Unsettled delivered · DigiDokaan stale"]
         outstanding = cards["Outstanding payment"]
-        self.assertEqual(stale["value"], 7000)
-        self.assertEqual([amount for _, amount in stale["breakdown"]], [5000, 2000])
+        self.assertEqual(stale["value"], 2000)
+        self.assertEqual([amount for _, amount in stale["breakdown"]], [7000, 5000])
         self.assertEqual(outstanding["value"], 3000)
         self.assertEqual([amount for _, amount in outstanding["breakdown"]], [2000, 1000])
 
@@ -245,7 +249,7 @@ class MobilePortalMetricsTests(unittest.TestCase):
 
         self.assertEqual(cards["Outstanding payment"]["value"], 15000)
         self.assertEqual(cards["Outstanding payment"]["count"], 2)
-        self.assertEqual(cards["Delivered actual, DigiDokaan stale"]["value"], 0)
+        self.assertEqual(cards["Unsettled delivered · DigiDokaan stale"]["value"], 0)
         self.assertEqual(cards["Settlement API balance"]["value"], 90335)
         self.assertIsNone(cards["Ready for payout"]["count"])
         self.assertEqual(len([row for row in dashboard["shipments"] if namespace["normalize_status_bucket"](row["order_status"]) == "Delivered"]), 2)
