@@ -154,6 +154,26 @@ class MobilePortalMetricsTests(unittest.TestCase):
         self.assertEqual(cards["Delivered COD"]["value"], 7499)
         self.assertEqual(cards["Undelivered value"]["value"], 0)
 
+    def test_stale_delivery_breakdown_only_adds_unmatched_cod_to_outstanding(self):
+        payments = {"ledger": {"data": [
+            {"tracking_no": "T1", "order_status": "Delivery In Transit", "price": 5000,
+             "payment_type": "COD", "amount": 4900, "cheque_no": "C1"},
+            {"tracking_no": "T2", "order_status": "Delivery In Transit", "price": 2000,
+             "payment_type": "COD", "amount": 2000},
+            {"tracking_no": "T3", "order_status": "Delivered", "price": 1000,
+             "payment_type": "COD", "amount": 1000},
+        ]}, "cheques": [{"cheque_no": "C1", "status": "Paid"}]}
+        dashboard = namespace["build_digidokaan_payment_dashboard"](
+            payments, live_tracking_statuses={"T1": "Delivered", "T2": "Delivered"}
+        )
+        cards = {card["label"]: card for card in dashboard["cards"]}
+        stale = cards["Delivered actual, DigiDokaan stale"]
+        outstanding = cards["Outstanding payment"]
+        self.assertEqual(stale["value"], 7000)
+        self.assertEqual([amount for _, amount in stale["breakdown"]], [5000, 2000])
+        self.assertEqual(outstanding["value"], 3000)
+        self.assertEqual([amount for _, amount in outstanding["breakdown"]], [2000, 1000])
+
     def test_returned_and_undelivered_values_reconcile_to_gross_cod(self):
         payments = {
             "balance": {},

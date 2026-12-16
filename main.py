@@ -3082,6 +3082,8 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
         and normalize_status_bucket(row.get("live_courier_status")) == "Delivered"
         and normalize_status_bucket(row.get("order_status")) != "Delivered"
     ]
+    stale_unmatched = [row for row in stale_delivered_shipments if row["payment_status"] != "Paid"]
+    stale_outstanding = round(sum(max(row["cod"], 0) for row in stale_unmatched), 2)
     returned_tracking = {row["tracking_no"] for row in shipments if row["reconciled_status"] == "RETURNED TO SHIPPER"}
     paid_tracking = {str(row.get("tracking_no") or "").strip() for row in paid_shipments if row.get("tracking_no")}
     paid_references = {
@@ -3127,9 +3129,13 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
                 amount = amount * unsettled_subtotal / subtotal if subtotal > 0 else 0
             matched_ready = [
                 row for row in ready_shipments
-                if (
-                    reference and reference in {str(row.get("reference") or "").strip(), str(row.get("order_no") or "").strip()}
-                ) or str(row.get("tracking_no") or "").strip() in unsettled_tracking
+                if normalize_status_bucket(row.get("order_status")) == "Delivered"
+                and (
+                    str(row.get("tracking_no") or "").strip() in unsettled_tracking
+                    or (
+                        reference and reference in {str(row.get("reference") or "").strip(), str(row.get("order_no") or "").strip()}
+                    )
+                )
             ]
             fresh_matches = [row for row in matched_ready if id(row) not in reconciled_ready_rows]
             if fresh_matches:
@@ -3155,13 +3161,22 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
         row for row in gross_shipments if row["reconciled_status"] not in {"Delivered", "RETURNED TO SHIPPER"}
     ]
     stale_cod_rows = [row for row in stale_delivered_shipments if row["price"] > 0 or row["cod"] > 0]
+    stale_paid_cod = gross_value(row for row in stale_cod_rows if row["payment_status"] == "Paid")
+    stale_unmatched_cod = gross_value(row for row in stale_cod_rows if row["payment_status"] != "Paid")
     cards = [
         {"label": "Gross COD", "value": gross_cod, "count": gross_count, "note": "COD shipments across delivered, returned and other statuses"},
         {"label": "Total shipments", "value": dispatched_count, "count": dispatched_count, "note": f"PKR {gross_cod:,.2f} combined gross COD", "count_primary": True},
         {"label": "Payment received", "value": received, "count": len(paid_shipments), "note": "shipments linked to paid cheques, net of recorded deductions"},
-        {"label": "Outstanding payment", "value": live_outstanding_value, "count": live_outstanding_count, "note": "all actual delivered COD orders without a paid-cheque match"},
+        {"label": "Outstanding payment", "value": live_outstanding_value, "count": live_outstanding_count,
+         "note": "delivered COD records without a confirmed paid cheque",
+         "breakdown": [
+             ("DigiDokaan status stale", stale_outstanding),
+             ("Other delivered COD", round(live_outstanding_value - stale_outstanding, 2)),
+         ]},
         {"label": "Ready for payout", "value": ready_for_payout_value, "count": None, "note": "DigiDokaan API reported ready-to-pay balance"},
-        {"label": "Delivered actual, DigiDokaan stale", "value": gross_value(stale_cod_rows), "count": len(stale_cod_rows), "note": "courier-confirmed shipments already included in Delivered COD"},
+        {"label": "Delivered actual, DigiDokaan stale", "value": gross_value(stale_cod_rows), "count": len(stale_cod_rows),
+         "note": "courier-confirmed shipments already included in Delivered COD",
+         "breakdown": [("Matched to paid COD cheques", stale_paid_cod), ("No confirmed paid cheque", stale_unmatched_cod)]},
         {"label": "Courier deductions", "value": total_courier_deductions, "count": len(courier_deducted_shipments), "note": "delivery, insurance, reserve and other courier charges"},
         {"label": "Withholding tax", "value": total_withholding_tax, "count": len(tax_deducted_shipments), "note": "sales-tax and income-tax deductions"},
         {"label": "Total deductions", "value": total_deductions, "count": len(deducted_shipments), "note": "courier deductions plus withholding tax"},
