@@ -435,6 +435,26 @@ def set_app_setting(key: str, value: str):
         return False
 
 
+def merge_app_setting_json_object(key, entries):
+    """Merge a batch into a JSON object without dropping concurrent additions."""
+    if not entries:
+        return
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_app_settings_table(cur)
+            cur.execute(
+                """
+                INSERT INTO app_settings (key, value)
+                VALUES (%s, %s)
+                ON CONFLICT (key) DO UPDATE
+                    SET value = (app_settings.value::jsonb || EXCLUDED.value::jsonb)::text,
+                        updated_at = NOW()
+                """,
+                (key, json.dumps(entries)),
+            )
+        conn.commit()
+
+
 def load_digidokaan_terminal_payments(record_type: str) -> dict:
     """Load immutable paid shipment or cheque records kept across deploys."""
     try:

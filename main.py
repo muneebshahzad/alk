@@ -37,6 +37,7 @@ from db import (
     load_employee_passkeys,
     load_delivery_followup_contacts,
     load_order_statuses,
+    merge_app_setting_json_object,
     load_shipper_advice_action_keys,
     save_admin_passkey,
     save_employee_passkey,
@@ -2783,8 +2784,8 @@ async def load_cheque_allocations(client, dashboard, payments, shopify_orders):
                 if ref in batch and shopify_order_day(node.get("createdAt")):
                     verified.setdefault(ref, []).append(node["createdAt"])
             timestamps.update({ref: stamps[0] for ref, stamps in verified.items() if len(stamps) == 1})
-    if timestamps != original_timestamps:
-        await asyncio.to_thread(set_app_setting, SETTLEMENT_ORDER_DATES_KEY, json.dumps(timestamps))
+    new_timestamps = {ref: stamp for ref, stamp in timestamps.items() if original_timestamps.get(ref) != stamp}
+    await asyncio.to_thread(merge_app_setting_json_object, SETTLEMENT_ORDER_DATES_KEY, new_timestamps)
     settings = partnership_settings()
     allocations, totals = allocate_cheques(
         dashboard["cheques"], lines, {ref: shopify_order_day(stamp) for ref, stamp in timestamps.items()},
@@ -3487,6 +3488,17 @@ async def getShopifyOrders(on_page=None):
 
     async with aiohttp.ClientSession() as session:
         while True:
+            if on_page:
+                dates = {
+                    ref: order.created_at
+                    for order in orders
+                    if (ref := order_reference(getattr(order, "name", None)))
+                    and shopify_order_day(getattr(order, "created_at", None))
+                }
+                try:
+                    await asyncio.to_thread(merge_app_setting_json_object, SETTLEMENT_ORDER_DATES_KEY, dates)
+                except Exception:
+                    app.logger.warning("Could not archive Shopify order dates for cheque allocation", exc_info=True)
             tasks = []
             for order in orders:
                 if getattr(order, "cancelled_at", None):
