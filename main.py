@@ -94,6 +94,7 @@ from digidokaan import (
 )
 from finance import build_entry, finance_dashboard, money, post_journal, reverse_journal
 from shipper_advice_state import advice_request_key, remove_acknowledged_advice
+from payment_reporting import SHIPMENT_STATUSES, reporting_metrics, shipment_day
 from settlement_allocation import (
     CHEQUE_KEYS as ALLOCATION_CHEQUE_KEYS, TRACKING_KEYS as ALLOCATION_TRACKING_KEYS,
     allocate_cheques, order_reference, partnership_settings, settlement_lines, shopify_order_day,
@@ -2720,7 +2721,7 @@ def pending_orders():
 
 payment_refresh_lock = threading.Lock()
 payment_refresh_state = {"dashboard": None, "running": False, "error": "", "retry_at": 0.0}
-PAYMENT_SNAPSHOT_KEY = "digidokaan_verified_payments_v3"
+PAYMENT_SNAPSHOT_KEY = "digidokaan_verified_payments_v4"
 SETTLEMENT_ORDER_DATES_KEY = "digidokaan_shopify_order_dates_v1"
 SETTLEMENT_ORDER_DATES_QUERY = """query SettlementOrderDates($query: String!) {
   orders(first: 100, query: $query) { nodes { name createdAt } }
@@ -2802,7 +2803,8 @@ async def load_payment_dashboard():
             _digidokaan_rows(cheque.get("shipments")) for cheque in payments.get("cheques", [])
         ):
             raise RuntimeError("DigiDokaan returned no settlement shipment rows")
-        live_statuses = await fetch_payment_live_tracking_statuses(client, payments)
+        tracking_updates = await fetch_payment_live_tracking_statuses(client, payments)
+    live_statuses = {number: update["status"] for number, update in tracking_updates.items()}
     with tracking_refresh_lock:
         shopify_orders = list(order_details) if tracking_refresh_state.get("updated_at") else None
     dashboard = build_digidokaan_payment_dashboard(
@@ -2821,6 +2823,10 @@ async def load_payment_dashboard():
         if item.get("tracking_number") and item.get("dispatched_at")
     }
     for row in dashboard["shipments"]:
+        update = tracking_updates.get(row["tracking_no"], {})
+        for field in ("dispatch_date", "delivery_date"):
+            if not shipment_day(row.get(field)) and update.get(field):
+                row[field] = update[field]
         if not row.get("dispatch_date") and row["tracking_no"] in dispatch_dates:
             row["dispatch_date"] = dispatch_dates[row["tracking_no"]]
     return dashboard
@@ -2873,10 +2879,33 @@ def payments_page():
                     retry_at=time.monotonic() + 30,
                 )
         state = payment_refresh_state.copy()
+    dashboard = state["dashboard"] or {}
+    shipments = [dict(row) for row in dashboard.get("shipments", [])]
+    cards = {card["label"]: card for card in dashboard.get("cards", [])}
+    overview = reporting_metrics(shipments, dashboard.get("cheques", []), cards.get("Payment received", {}).get("value"))
+    query = request.args.get("q", "").strip()[:100]
+    courier_filter = request.args.get("courier", "")
+    payment_filter = request.args.get("payment", "")
+    filtered = [row for row in shipments if (
+        (not courier_filter or row["display_status"] == courier_filter)
+        and (not payment_filter or (row.get("payment_status") == "Paid") == (payment_filter == "paid"))
+        and (not query or any(query.casefold() in str(row.get(key) or "").casefold()
+                              for key in ("order_no", "reference", "tracking_no", "cheque_no")))
+    )]
+    page_count = max(1, (len(filtered) + 49) // 50)
+    page = min(page_count, max(1, request.args.get("page", 1, type=int)))
+    ledger_page = {"rows": filtered[(page - 1) * 50:page * 50], "page": page, "pages": page_count,
+                   "total": len(filtered), "query": query, "courier": courier_filter, "payment": payment_filter}
+    allocation_review = [
+        (cheque, item) for cheque in dashboard.get("cheques", [])
+        for item in (cheque.get("allocation") or {}).get("review", [])
+    ]
     return render_template(
         "payments.html", payment_dashboard=state["dashboard"],
         payments_loading=state["running"], payments_error=state["error"],
-        shipment_review=build_unsettled_shipment_review((state["dashboard"] or {}).get("shipments", [])),
+        shipment_review=build_unsettled_shipment_review(shipments), overview=overview, legacy_cards=cards,
+        ledger_page=ledger_page, shipment_statuses=SHIPMENT_STATUSES, allocation_review=allocation_review,
+        payment_view="review" if request.args.get("view") == "review" else "overview",
     )
 
 
@@ -2950,14 +2979,13 @@ def build_unsettled_shipment_review(shipments, today=None):
         ) + FAILED_DELIVERY_MARKERS):
             continue
         date_source = "Dispatch date"
-        parsed = parse_date_for_sort(row.get("dispatch_date"))
-        if parsed == datetime.min:
+        day = shipment_day(row.get("dispatch_date"))
+        if day is None:
             date_source = "Order date"
-            parsed = parse_date_for_sort(row.get("order_date"))
-        if parsed == datetime.min:
+            day = shipment_day(row.get("order_date"))
+        if day is None:
             missing_date += 1
             continue
-        day = parsed.astimezone(pakistan).date() if parsed.tzinfo else parsed.date()
         age = (today - day).days
         dated.append({
             **row, "review_date": day.isoformat(), "date_source": date_source, "age": age,
@@ -2967,6 +2995,8 @@ def build_unsettled_shipment_review(shipments, today=None):
         "oldest": dated[0] if dated else None,
         "latest": dated[-1] if dated else None,
         "overdue": [row for row in dated if row["age"] >= 30],
+        "confirmed_overdue": sum(row["age"] >= 30 and row["date_source"] == "Dispatch date" for row in dated),
+        "estimated_dates": sum(row["date_source"] == "Order date" for row in dated),
         "missing_date": missing_date,
     }
 
@@ -2977,10 +3007,19 @@ async def fetch_payment_live_tracking_statuses(client, payments):
     rows = list(_digidokaan_rows((payments or {}).get("ledger") or {}))
     for cheque in (payments or {}).get("cheques") or []:
         rows.extend(_digidokaan_rows((cheque or {}).get("shipments") or {}))
+    paid_numbers = {
+        _payment_identifier(row, ALLOCATION_TRACKING_KEYS)
+        for cheque in payments.get("cheques", [])
+        if str(cheque.get("status") or "").casefold() == "paid"
+        for row in _digidokaan_rows(cheque.get("shipments"))
+        if str(row.get("payment_type") or row.get("payment_mode") or "").strip().upper() in {"COD", "COD PAYMENT", "CASH ON DELIVERY"}
+        and parse_money(row.get("amount")) > 0
+    }
     for row in rows:
         tracking_number = _payment_identifier(row, ("tracking_no", "tracking_number", "consignment_no"))
         digidokaan_status = str(row.get("order_status") or row.get("courier_status") or "").strip()
-        if not tracking_number or normalize_status_bucket(digidokaan_status) in {"Delivered", "RETURNED TO SHIPPER"}:
+        bucket = normalize_status_bucket(digidokaan_status)
+        if not tracking_number or bucket == "RETURNED TO SHIPPER" or (bucket == "Delivered" and tracking_number in paid_numbers):
             continue
         if is_digidokaan_tracking_number(tracking_number) or is_tcs_tracking_number(tracking_number):
             candidates[tracking_number] = digidokaan_status
@@ -2991,14 +3030,28 @@ async def fetch_payment_live_tracking_statuses(client, payments):
     async def lookup(tracking_number):
         async with semaphore:
             if is_tcs_tracking_number(tracking_number):
-                return await fetch_tcs_tracking_status(client, tracking_number)
-            return await fetch_resolved_tracking_status(client, tracking_number)
+                history = await fetch_tcs_tracking_history(client, tracking_number)
+                status = (history[-1].get("ProcessDescForPortal") if history
+                          else await fetch_tcs_tracking_status(client, tracking_number))
+            else:
+                snapshot = await fetch_resolved_tracking_snapshot(client, tracking_number)
+                history, status = snapshot["history"], snapshot["status"]
+            dispatch_days, delivery_days = [], []
+            for event in history:
+                day = shipment_day(event.get("TransactionDate"))
+                label = event.get("ProcessDescForPortal")
+                if not day or not label:
+                    continue
+                if status_contains_any([label], DISPATCH_COURIER_MARKERS):
+                    dispatch_days.append(day)
+                if normalize_status_bucket(label) == "Delivered":
+                    delivery_days.append(day)
+            return {"status": status or "", "dispatch_date": min(dispatch_days).isoformat() if dispatch_days else "",
+                    "delivery_date": min(delivery_days).isoformat() if delivery_days else ""}
 
     results = await asyncio.gather(*(lookup(number) for number in candidates), return_exceptions=True)
     return {
-        number: str(status or "").strip()
-        for number, status in zip(candidates, results)
-        if not isinstance(status, Exception) and str(status or "").strip()
+        number: update for number, update in zip(candidates, results) if isinstance(update, dict)
     }
 
 
@@ -3046,9 +3099,11 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
             "order_status": str(row.get("order_status") or "").strip(), "price": 0.0, "rows": [],
         })
         group["rows"].append(row)
-        dispatch_date = _payment_identifier(row, ("dispatch_date", "dispatched_at", "pickup_date"))
-        if dispatch_date:
-            group["dispatch_date"] = dispatch_date
+        for field, keys in (("dispatch_date", ("dispatch_date", "dispatched_at", "pickup_date")),
+                            ("delivery_date", ("delivery_date", "delivered_at", "delivered_on"))):
+            date_value = _payment_identifier(row, keys)
+            if date_value:
+                group[field] = date_value
         group["price"] = max(group["price"], parse_money(row.get("price"), 0))
         for field, value in (("tracking_no", tracking), ("order_no", order_no), ("reference", str(row.get("external_reference_no") or "").strip()), ("order_date", str(row.get("order_date") or "").strip()), ("order_status", str(row.get("order_status") or "").strip())):
             if value:
@@ -3060,6 +3115,7 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
     shipments = []
     for group in grouped.values():
         cod = 0.0
+        has_cod_entry = False
         deductions = 0.0
         courier_deductions = 0.0
         withholding_tax = 0.0
@@ -3075,6 +3131,7 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
             amount = parse_money(row.get("amount"), 0)
             charge = parse_money(row.get("sub_amount"), 0)
             if entry_type in cod_entry_types:
+                has_cod_entry = has_cod_entry or row.get("amount") not in (None, "")
                 cod += amount
             else:
                 deduction_value = abs(charge) if charge else (abs(amount) if amount < 0 else 0.0)
@@ -3111,7 +3168,7 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
         # its ledger amount may still be absent or adjusted. Settled rows retain
         # the explicit COD ledger amount used by their cheque calculation.
         effective_cod = cod
-        if not payment_cheque_id and group.get("price", 0) > 0:
+        if not has_cod_entry and group.get("price", 0) > 0:
             effective_cod = group["price"]
         group.update({
             "cod": round(effective_cod, 2), "deductions": round(deductions, 2),
@@ -3148,7 +3205,11 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
         ledger_balance = parse_money(ledger_balance)
     else:
         ledger_balance = None
-    combined_cheques = [dict(row) for row in cheque_rows]
+    combined_cheques = [
+        {**row, "reported_amount": row.get("amount") if row.get("amount") is not None
+         else row.get("cheque_amount", row.get("settlement_amount"))}
+        for row in cheque_rows
+    ]
     known_cheques = {_payment_identifier(row, cheque_keys).casefold() for row in combined_cheques if _payment_identifier(row, cheque_keys)}
     for row in ledger_rows:
         cheque_id = _payment_identifier(row, cheque_keys)
@@ -3157,6 +3218,7 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
                 "cheque_no": cheque_id,
                 "cheque_date": row.get("cheque_date") or row.get("settlement_date") or row.get("payment_date"),
                 "cheque_amount": row.get("cheque_amount") or row.get("settlement_amount"),
+                "reported_amount": row.get("cheque_amount") or row.get("settlement_amount"),
                 "status": row.get("cheque_status") or row.get("settlement_status") or row.get("payment_status") or "Unconfirmed",
             })
             known_cheques.add(cheque_id.casefold())

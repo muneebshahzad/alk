@@ -19,7 +19,18 @@
   .allocation-summary th, .allocation-summary td { padding:6px; }
   .allocation-summary th:first-child { text-align:left; }
   .share-muneeb { color:#225a9a; }
-  .share-split { color:#176849; }
+  .share-split { color:#6945a1; }
+  .pay-tabs, .ledger-controls, .ledger-pager { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:12px 16px; }
+  .pay-tabs { padding:0 0 15px; }
+  .pay-tabs a, .ledger-pager a, .ledger-controls button { border:1px solid #dfe4ee; border-radius:8px; padding:7px 11px; color:#24304a; background:#fff; }
+  .pay-tabs a[aria-current="page"] { border-color:#3449a4; background:#3449a4; color:#fff; }
+  .ledger-controls input, .ledger-controls select { border:1px solid #dfe4ee; padding:7px; border-radius:7px; max-width:100%; }
+  .pay-list { padding:12px 17px; }
+  .pay-list dl { margin:0; }
+  .pay-list dl > div { display:flex; justify-content:space-between; gap:8px; padding:7px 0; border-bottom:1px solid #edf0f5; }
+  .pay-list dd { margin:0; white-space:nowrap; font-weight:700; text-align:right; }
+  .pay-list summary { cursor:pointer; font-weight:700; }
+  .pay-problem { color:#a83a34; }
   .share-sort { background:none; color:inherit; border:0; font:inherit; font-weight:700; cursor:pointer; padding:0; }
   .allocation-review { margin-top:5px; }
   .allocation-review summary { cursor:pointer; color:#8b4c18; }
@@ -79,18 +90,77 @@
     <div class="pay-panel empty" role="status">Refreshing DigiDokaan payments…{% if payment_dashboard %} Showing the last successful refresh.{% endif %}</div>
   {% endif %}
   {% if payment_dashboard %}
+  {% macro pkr(cents) -%}
+    {% if cents is none %}Unavailable{% else %}PKR {{ (cents / 100)|format_currency }}{% endif %}
+  {%- endmacro %}
+  {% macro cheque_id(value) -%}
+    {% if value|length > 18 %}<span title="{{ value }}">{{ value[:8] }}…{{ value[-6:] }}</span>{% else %}{{ value }}{% endif %}
+  {%- endmacro %}
+  <nav class="pay-tabs" aria-label="Payments views">
+    <a href="{{ url_for('payments_page', embedded=request.args.get('embedded')) }}"{% if payment_view == 'overview' %} aria-current="page"{% endif %}>Overview</a>
+    <a href="{{ url_for('payments_page', view='review', embedded=request.args.get('embedded')) }}"{% if payment_view == 'review' %} aria-current="page"{% endif %}>Needs action · {{ allocation_review|length }}</a>
+  </nav>
+  {% if payment_view == 'review' %}
+  <section class="pay-panel">
+    <div class="pay-panel-head"><h2>Unmatched cheque allocations</h2><span class="pay-count">{{ allocation_review|length }} review items</span></div>
+    <div class="pay-list">
+      {% if payment_dashboard.allocation_totals %}
+      {% set paid = payment_dashboard.allocation_totals.paid %}
+      <p class="pay-problem">Unmatched paid cheque money · {{ pkr(paid.unmatched) }}{% if paid.total > 0 %} ({{ '%.1f'|format(paid.unmatched / paid.total * 100) }}%){% endif %}</p>
+      <p>Match each reference to the original Shopify order before including it in a partner’s share.</p>
+      {% else %}<p>Partner allocations are unavailable until the next successful refresh.</p>{% endif %}
+    </div>
+    {% if allocation_review %}
+    <div class="pay-table-wrap"><table class="pay-table">
+      <thead><tr><th>Cheque</th><th>Tracking</th><th>Shopify reference</th><th>Reason</th><th>Unmatched amount</th></tr></thead>
+      <tbody>{% for cheque, item in allocation_review %}<tr>
+        <td data-label="Cheque">{{ cheque_id(cheque.cheque_no or cheque.cheque_number or cheque.settlement_id or cheque.payment_id or '—') }}</td>
+        <td data-label="Tracking">{% if item.tracking %}<a href="/track/{{ item.tracking|urlencode }}">{{ item.tracking }}</a>{% else %}—{% endif %}</td>
+        <td data-label="Reference">{% if item.reference and item.reference.isdigit() %}<a href="https://admin.shopify.com/store/alkaramat/orders?query={{ item.reference|urlencode }}">{{ item.reference }}</a>{% else %}{{ item.reference or '—' }}{% endif %}</td>
+        <td data-label="Reason">{{ item.reason }}</td><td data-label="Unmatched" class="money">{{ pkr(item.amount) }}</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+    {% elif payment_dashboard.allocation_totals %}<div class="empty">No unmatched allocations in this snapshot.</div>{% endif %}
+  </section>
+  {% else %}
   <div class="pay-grid">
-    {% for card in payment_dashboard.cards %}
-      <div class="pay-card {% if loop.index <= 2 %}primary{% endif %}">
-        <div class="pay-label">{{ card.label }}</div>
-        <div class="pay-value {% if loop.index <= 5 %}green{% endif %}{% if card.label in ['Courier deductions', 'Withholding tax', 'Total deductions'] %} red{% endif %}">{% if card.value is none %}Unavailable{% elif card.percent %}{{ '%.2f'|format(card.value) }}%{% elif card.count_primary %}{{ card.value|format_number }}{% else %}PKR {{ card.value|format_currency }}{% endif %}</div>
-        <div class="pay-note">{% if card.count is not none %}{{ card.count|format_number }} {% endif %}{{ card.note }}</div>
-        {% for label, amount in card.breakdown|default([]) %}
-          <div class="pay-note">{{ label }} · <strong>PKR {{ amount|format_currency }}</strong></div>
-        {% endfor %}
-      </div>
-    {% endfor %}
+    <div class="pay-card primary"><div class="pay-label">Received</div><div class="pay-value green">{{ pkr(overview.received) }}</div><div class="pay-note">{{ overview.paid_cheques }} paid cheques with reported amounts</div>{% if overview.receipt_gap is not none %}<div class="pay-note">Shipment estimate less cheque receipts · <strong>{{ pkr(overview.receipt_gap) }}</strong></div>{% endif %}</div>
+    <div class="pay-card"><div class="pay-label">Owed to you · estimated</div><div class="pay-value">{{ pkr(overview.owed_net) }}</div><div class="pay-note">{{ overview.owed_count }} delivered shipments with COD and no confirmed paid cheque</div><div class="pay-note">Before recorded charges · {{ pkr(overview.owed_gross) }}</div></div>
+    <div class="pay-card"><div class="pay-label">In transit</div><div class="pay-value">{{ pkr(overview.transit_gross) }}</div><div class="pay-note">{{ overview.transit_count }} COD shipments</div></div>
+    <div class="pay-card"><div class="pay-label">Return rate</div><div class="pay-value">{% if overview.return_rate is not none %}{{ '%.1f'|format(overview.return_rate) }}%{% else %}Unavailable{% endif %}</div><div class="pay-note">{{ overview.return_count }} of {{ overview.completed }} completed COD shipments</div></div>
   </div>
+
+  <section class="pay-panel">
+    <div class="pay-panel-head"><h2>COD breakdown</h2></div>
+    <div class="pay-list">
+      <dl>
+        <div><dt>Gross COD</dt><dd>{{ pkr(overview.gross_cod) }}</dd></div>
+        <div><dt>Returned COD</dt><dd>{{ pkr(overview.returned_cod) }}</dd></div>
+        <div><dt>In transit, returning or status needs review</dt><dd>{{ pkr(overview.other_cod) }}</dd></div>
+        <div><dt>Delivered COD</dt><dd>{{ pkr(overview.delivered_cod) }}</dd></div>
+        <div><dt>Recorded deductions · {% if overview.deduction_rate is not none %}{{ '%.2f'|format(overview.deduction_rate) }}% of delivered COD{% else %}rate unavailable{% endif %}</dt><dd>{{ pkr(overview.deductions) }}</dd></div>
+        <div><dt>Actual paid cheque amounts</dt><dd>{{ pkr(overview.received) }}</dd></div>
+      </dl>
+      <p class="pay-note">Paid cheques and shipment totals can cover different orders or dates. Recorded deductions include return charges.</p>
+      <details><summary>Other payment figures</summary><dl>
+        <div><dt>Received estimate from shipment rows</dt><dd>{{ pkr(overview.estimated_received) }}</dd></div>
+        <div><dt>Charges on returned shipments</dt><dd>{{ pkr(overview.return_charges) }}</dd></div>
+        {% set stale = legacy_cards.get('Unsettled delivered · DigiDokaan stale') %}
+        {% if stale %}<div><dt>Delivered per courier, not yet updated · without paid cheque</dt><dd>PKR {{ stale.value|format_currency }}</dd></div>{% endif %}
+        {% for label in ['Courier deductions', 'Withholding tax', 'Ready for payout', 'Settlement API balance'] %}
+          {% if label in legacy_cards %}<div><dt>{{ label }}</dt><dd>{% if legacy_cards[label].value is none %}Unavailable{% else %}PKR {{ legacy_cards[label].value|format_currency }}{% endif %}</dd></div>{% endif %}
+        {% endfor %}
+      </dl></details>
+    </div>
+  </section>
+
+  <section class="pay-panel">
+    <div class="pay-panel-head"><h2>Unpaid delivered shipments by age</h2></div>
+    <div class="pay-list">
+      <dl>{% for label, group in overview.ages.items() %}<div><dt>{{ label }} · {{ group.count }} shipments</dt><dd>{{ pkr(group.net) }}</dd></div>{% endfor %}</dl>
+      <p class="pay-note">Age is measured from the confirmed delivery date. Amounts are estimated after recorded deductions.</p>
+    </div>
+  </section>
 
   <section class="pay-panel" data-pay-panel="claim-review">
     <div class="pay-panel-head">
@@ -101,7 +171,8 @@
       <div style="padding:12px 17px">
         <div>Oldest · <strong>{{ shipment_review.oldest.review_date if shipment_review.oldest else '—' }}</strong>{% if shipment_review.oldest %} ({{ shipment_review.oldest.date_source|lower }}){% endif %}</div>
         <div>Most recent · <strong>{{ shipment_review.latest.review_date if shipment_review.latest else '—' }}</strong>{% if shipment_review.latest %} ({{ shipment_review.latest.date_source|lower }}){% endif %}</div>
-        <p class="pay-note">Review shipments without a confirmed paid COD cheque. Confirm the dispatch date and claim eligibility with DigiDokaan before filing. Returns to shipper are excluded.{% if shipment_review.missing_date %} {{ shipment_review.missing_date }} shipments have no usable date.{% endif %}</p>
+        <p class="pay-note">{{ shipment_review.confirmed_overdue }} have a verified dispatch date at least 30 days ago. {{ shipment_review.estimated_dates }} use an order date and require dispatch confirmation.</p>
+        {% if shipment_review.missing_date or shipment_review.estimated_dates %}<p class="pay-problem">Review incomplete · {{ shipment_review.missing_date }} shipments have no usable date, and order dates are provisional.</p>{% endif %}
       </div>
       {% if shipment_review.overdue %}
       <div class="pay-table-wrap"><table class="pay-table">
@@ -134,7 +205,7 @@
           {% endfor %}
         </tbody>
       </table>
-      <p class="pay-note">Reconciliation difference is the cheque total less both confirmed shares and the unmatched amount. Open a cheque’s review details to inspect unresolved shipments.</p>
+      {% if allocation_review %}<p class="pay-problem">{{ allocation_review|length }} items need a match. The reconciliation difference checks whether assigned and unmatched amounts sum to the cheque total. See <a href="{{ url_for('payments_page', view='review', embedded=request.args.get('embedded')) }}">Needs action</a> for unassigned cash.</p>{% endif %}
       <a href="{{ url_for('export_payments_cheques') }}">Export cheque allocations CSV</a>
     </div>
     {% else %}<div class="pay-error">{{ payment_dashboard.allocation_error or "Partner allocations will appear after the next successful settlement refresh." }}</div>{% endif %}
@@ -145,19 +216,13 @@
       {% set cheque_status = (row.status or row.settlement_status or '')|lower %}
       <tr>
         <td data-label="Settlement">
-          {{ row.cheque_no or row.cheque_number or row.settlement_id or row.payment_id or row.batch_id or '—' }}
+          {{ cheque_id(row.cheque_no or row.cheque_number or row.settlement_id or row.payment_id or row.batch_id or '—') }}
           {% if allocation and allocation.review %}
-          <details class="allocation-review"><summary>Unmatched · PKR {{ (allocation.unmatched / 100)|format_currency }}</summary>
-            <ul>{% for item in allocation.review %}<li>
-              {% if item.tracking %}<a href="/track/{{ item.tracking|urlencode }}">{{ item.tracking }}</a> · {% endif %}
-              {% if item.reference %}Order {{ item.reference }} · {% endif %}
-              {{ item.reason }} · PKR {{ (item.amount / 100)|format_currency }}
-            </li>{% endfor %}</ul>
-          </details>
+          <div><a class="pay-problem" href="{{ url_for('payments_page', view='review', embedded=request.args.get('embedded')) }}">Unmatched · {{ pkr(allocation.unmatched) }}</a></div>
           {% endif %}
         </td>
         <td data-label="Date">{{ row.cheque_date or row.settlement_date or row.payment_date or row.created_at or '—' }}</td>
-        <td data-label="Amount" class="money">PKR {{ row.amount|default(row.cheque_amount, true)|default(row.settlement_amount, true)|default(0, true)|format_currency }}</td>
+        <td data-label="Amount" class="money">{% if row.reported_amount is defined and row.reported_amount is not none and row.reported_amount != '' %}PKR {{ row.reported_amount|format_currency }}{% elif row.amount %}PKR {{ row.amount|format_currency }} <span class="muted">estimated</span>{% else %}Unavailable{% endif %}</td>
         <td data-label="Muneeb’s Share" class="money share-muneeb" data-share="muneeb" data-cents="{{ allocation.muneeb if allocation else '' }}">{% if allocation %}PKR {{ (allocation.muneeb / 100)|format_currency }}{% else %}—{% endif %}</td>
         <td data-label="Split Share" class="money share-split" data-share="split" data-cents="{{ allocation.split if allocation else '' }}">{% if allocation %}PKR {{ (allocation.split / 100)|format_currency }}{% else %}—{% endif %}</td>
         <td data-label="Status"><span class="status {% if (allocation and allocation.period == 'paid') or (not allocation and cheque_status in ['paid', 'cleared', 'completed', 'disbursed', 'transferred', 'success']) %}paid{% else %}pending{% endif %}">{{ row.status or row.settlement_status or 'Ready for payment' }}</span>{% if allocation and allocation.period == 'expected' %}<div class="muted">Expected allocation</div>{% endif %}</td>
@@ -167,22 +232,35 @@
     </div>
   </section>
 
-  <section class="pay-panel" data-pay-panel="shipments">
-    <div class="pay-panel-head"><h2>Shipment payment ledger</h2><div class="pay-panel-actions"><span class="pay-count">{{ payment_dashboard.shipments|length }} shipments</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-shipments-body" title="Fold section"><span class="pay-chevron">⌄</span></button></div></div>
+  <section class="pay-panel" data-pay-panel="shipments" id="shipment-ledger">
+    <div class="pay-panel-head"><h2>Shipment payment ledger</h2><div class="pay-panel-actions"><span class="pay-count">{{ ledger_page.total }} matching shipments</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-shipments-body" title="Fold section"><span class="pay-chevron">⌄</span></button></div></div>
     <div class="pay-panel-body" id="payment-shipments-body">
-    {% if payment_dashboard.shipments %}
-    <div class="pay-table-wrap"><table class="pay-table"><thead><tr><th>Order</th><th>Reference</th><th>Tracking</th><th>Order date</th><th>Courier status</th><th>Payment status</th><th>Cheque</th><th>COD</th><th>Deductions</th><th>Net balance</th></tr></thead><tbody>
-      {% for row in payment_dashboard.shipments %}<tr>
+    <form class="ledger-controls" method="get" action="{{ url_for('payments_page') }}#shipment-ledger">
+      {% if request.args.get('embedded') %}<input type="hidden" name="embedded" value="{{ request.args.get('embedded') }}">{% endif %}
+      <input name="q" maxlength="100" value="{{ ledger_page.query }}" aria-label="Search shipment ledger" placeholder="Order, tracking or cheque ID">
+      <select name="courier" aria-label="Courier status"><option value="">All courier statuses</option>{% for status in shipment_statuses %}<option{% if status == ledger_page.courier %} selected{% endif %}>{{ status }}</option>{% endfor %}</select>
+      <select name="payment" aria-label="Payment status"><option value="">All payment statuses</option><option value="paid"{% if ledger_page.payment == 'paid' %} selected{% endif %}>Paid</option><option value="unmatched"{% if ledger_page.payment == 'unmatched' %} selected{% endif %}>No confirmed paid cheque</option></select>
+      <button type="submit">Apply filters</button>
+    </form>
+    {% if ledger_page.rows %}
+    <div class="pay-table-wrap"><table class="pay-table"><thead><tr><th>Order</th><th>Reference</th><th>Tracking</th><th>Order date</th><th>Courier status</th><th>Payment status</th><th>Cheque</th><th>Collectible COD</th><th>Deductions</th><th>Net balance</th></tr></thead><tbody>
+      {% for row in ledger_page.rows %}<tr>
         <td data-label="Order"><strong>{{ row.order_no or '—' }}</strong></td><td data-label="Reference">{{ row.reference or '—' }}</td><td data-label="Tracking">{{ row.tracking_no or '—' }}</td><td data-label="Date">{{ row.order_date or '—' }}</td>
-        <td data-label="Courier status"><span class="status">{{ row.order_status or '—' }}</span>{% if row.live_courier_status and row.live_courier_status|lower != (row.order_status or '')|lower %}<div class="live-mismatch">Courier tracking: {{ row.live_courier_status }}</div>{% endif %}</td>
+        <td data-label="Courier status"><span class="status{% if row.display_status == 'Problem' %} unpaid{% endif %}" title="{{ row.live_courier_status or row.order_status or '' }}">{{ row.display_status }}</span></td>
         <td data-label="Payment status"><span class="status {% if row.payment_status == 'Paid' %}paid{% elif row.payment_status == 'Pending cheque' %}pending{% else %}unpaid{% endif %}">{{ row.payment_status }}</span></td>
-        <td data-label="Cheque">{{ row.cheque_no or '—' }}{% if row.cheque_status or row.payment_entry_type %}<div class="muted">{{ row.payment_entry_type or '' }}{% if row.cheque_status and row.payment_entry_type %} · {% endif %}{{ row.cheque_status }}</div>{% endif %}</td>
-        <td data-label="COD" class="money">PKR {{ row.cod|format_currency }}</td><td data-label="Deductions" class="money">PKR {{ row.deductions|format_currency }}</td><td data-label="Net balance" class="money">PKR {{ row.net|format_currency }}</td>
+        <td data-label="Cheque">{{ cheque_id(row.cheque_no or '—') }}{% if row.payment_entry_type %}<div class="muted">{{ row.payment_entry_type }}</div>{% endif %}</td>
+        <td data-label="Collectible COD" class="money">{{ pkr(row.collectible_cod_cents) }}</td><td data-label="Deductions" class="money">PKR {{ row.deductions|format_currency }}</td><td data-label="Net balance" class="money">{{ pkr(row.display_net_cents) }}</td>
       </tr>{% endfor %}
     </tbody></table></div>
-    {% else %}<div class="empty">No DigiDokaan shipment ledger entries are available.</div>{% endif %}
+    <nav class="ledger-pager" aria-label="Shipment ledger pages">
+      {% if ledger_page.page > 1 %}<a href="{{ url_for('payments_page', q=ledger_page.query, courier=ledger_page.courier, payment=ledger_page.payment, page=ledger_page.page-1, embedded=request.args.get('embedded'), _anchor='shipment-ledger') }}">Previous</a>{% endif %}
+      <span>Page {{ ledger_page.page }} of {{ ledger_page.pages }}</span>
+      {% if ledger_page.page < ledger_page.pages %}<a href="{{ url_for('payments_page', q=ledger_page.query, courier=ledger_page.courier, payment=ledger_page.payment, page=ledger_page.page+1, embedded=request.args.get('embedded'), _anchor='shipment-ledger') }}">Next</a>{% endif %}
+    </nav>
+    {% else %}<div class="empty">No shipment entries match these filters.</div>{% endif %}
     </div>
   </section>
+  {% endif %}
   {% endif %}
 </div>
 {% if payments_loading and not payment_dashboard %}

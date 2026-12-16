@@ -21,12 +21,28 @@ class PaymentsPageTests(unittest.TestCase):
         with patch.object(main, "payment_refresh_state", state):
             client = main.app.test_client()
             html = client.get("/payments").get_data(as_text=True)
+            review_html = client.get("/payments?view=review").get_data(as_text=True)
             exported = client.get("/payments/cheques.csv")
         self.assertIn("Muneeb’s Share", html)
-        self.assertIn("Unknown order", html)
+        self.assertIn("Unknown order", review_html)
         self.assertIn("data-sort-share=\"split\"", html)
         self.assertEqual(exported.status_code, 200)
         self.assertIn(b"C1,,61.00,40.00,20.00,1.00,0.00,Paid,Received", exported.data)
+
+    def test_shipment_ledger_paginates_and_searches_full_cheque_ids(self):
+        rows = [{"tracking_no": str(10000 + i), "order_no": str(i), "order_status": "Delivered",
+                 "payment_status": "Paid", "cod": 500, "deductions": 50, "cheque_no": f"long-cheque-id-{i:08}"}
+                for i in range(58)]
+        state = {"dashboard": {"cards": [], "shipments": rows, "cheques": []},
+                 "running": False, "error": "", "retry_at": float("inf")}
+        with patch.object(main, "payment_refresh_state", state):
+            client = main.app.test_client()
+            first = client.get("/payments").get_data(as_text=True)
+            second = client.get("/payments?page=2").get_data(as_text=True)
+            search = client.get("/payments?q=long-cheque-id-00000057&courier=Delivered&payment=paid").get_data(as_text=True)
+        self.assertNotIn(">10057</td>", first)
+        self.assertIn(">10057</td>", second)
+        self.assertIn("1 matching shipments", search)
 
     def test_saved_verified_snapshot_survives_restart_and_failed_refresh(self):
         state = {"dashboard": None, "running": True, "error": "", "retry_at": 0.0}
