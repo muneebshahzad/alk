@@ -9,6 +9,7 @@ import smtplib
 import threading
 import time
 import json
+import csv
 import random
 import re
 from email.mime.multipart import MIMEMultipart
@@ -93,6 +94,10 @@ from digidokaan import (
 )
 from finance import build_entry, finance_dashboard, money, post_journal, reverse_journal
 from shipper_advice_state import advice_request_key, remove_acknowledged_advice
+from settlement_allocation import (
+    CHEQUE_KEYS as ALLOCATION_CHEQUE_KEYS, TRACKING_KEYS as ALLOCATION_TRACKING_KEYS,
+    allocate_cheques, order_reference, partnership_settings, settlement_lines, shopify_order_day,
+)
 from tracking_resolver import (
     clean_tracking_status_label,
     fetch_resolved_tracking_history,
@@ -2622,6 +2627,7 @@ async def process_order(session, order):
             'order_num': order.name.replace("#", ""),
             'order_id': order.name.replace("#", ""),
             'created_at': formatted_date,
+            'shopify_created_at': created_at_str,
             'subtotal_price': subtotal_price,
             'current_subtotal_price': subtotal_price,
             'shipping_charges': shipping_charges,
@@ -2715,6 +2721,78 @@ def pending_orders():
 payment_refresh_lock = threading.Lock()
 payment_refresh_state = {"dashboard": None, "running": False, "error": "", "retry_at": 0.0}
 PAYMENT_SNAPSHOT_KEY = "digidokaan_verified_payments_v3"
+SETTLEMENT_ORDER_DATES_KEY = "digidokaan_shopify_order_dates_v1"
+SETTLEMENT_ORDER_DATES_QUERY = """query SettlementOrderDates($query: String!) {
+  orders(first: 100, query: $query) { nodes { name createdAt } }
+}"""
+
+
+async def load_cheque_allocations(client, dashboard, payments, shopify_orders):
+    lines = settlement_lines(dashboard["cheques"], payments.get("ledger"))
+    # Retain only verified Shopify timestamps in the date cache.
+    timestamps = json.loads(await asyncio.to_thread(get_app_setting, SETTLEMENT_ORDER_DATES_KEY) or "{}")
+    if not isinstance(timestamps, dict):
+        timestamps = {}
+    original_timestamps = timestamps.copy()
+    overrides_config = json.loads(os.getenv("DIGIDOKAAN_SHOPIFY_ORDER_OVERRIDES", "{}"))
+    overrides = {str(tracking).strip(): ref for tracking, value in overrides_config.items()
+                 if (ref := order_reference(value))}
+    tracking_refs = {}
+    for order in shopify_orders or []:
+        ref = order_reference(order.get("order_num"))
+        if not ref:
+            continue
+        stamp = order.get("shopify_created_at")
+        if shopify_order_day(stamp):
+            timestamps[ref] = stamp
+        for item in order.get("line_items", []):
+            tracking = str(item.get("tracking_number") or "").strip()
+            if tracking and tracking != "N/A":
+                tracking_refs.setdefault(tracking, set()).add(ref)
+
+    refs = set(overrides.values())
+    for rows in lines.values():
+        for row in rows:
+            ref = order_reference(row.get("external_reference_no"))
+            if ref:
+                refs.add(ref)
+            refs.update(tracking_refs.get(_payment_identifier(row, ALLOCATION_TRACKING_KEYS), set()))
+    pending = sorted(ref for ref in refs if not shopify_order_day(timestamps.get(ref)))
+    token, endpoint = get_graphql_token(), get_graphql_endpoint()
+    if pending and token and endpoint:
+        headers = {"X-Shopify-Access-Token": token}
+        for offset in range(0, len(pending), 40):
+            batch = pending[offset:offset + 40]
+            search = " OR ".join(f'name:"{ref}"' for ref in batch)
+            try:
+                async with client.post(
+                    endpoint, headers=headers, timeout=ClientTimeout(total=8),
+                    json={"query": SETTLEMENT_ORDER_DATES_QUERY, "variables": {"query": search}},
+                ) as response:
+                    response.raise_for_status()
+                    payload = await response.json()
+                if payload.get("errors"):
+                    raise RuntimeError("Shopify could not verify settlement order dates")
+            except Exception:
+                app.logger.warning("Shopify order-date lookup unavailable for settlements", exc_info=True)
+                break
+            verified = {}
+            for node in (payload.get("data", {}).get("orders") or {}).get("nodes", []):
+                ref = order_reference(node.get("name"))
+                if ref in batch and shopify_order_day(node.get("createdAt")):
+                    verified.setdefault(ref, []).append(node["createdAt"])
+            timestamps.update({ref: stamps[0] for ref, stamps in verified.items() if len(stamps) == 1})
+    if timestamps != original_timestamps:
+        await asyncio.to_thread(set_app_setting, SETTLEMENT_ORDER_DATES_KEY, json.dumps(timestamps))
+    settings = partnership_settings()
+    allocations, totals = allocate_cheques(
+        dashboard["cheques"], lines, {ref: shopify_order_day(stamp) for ref, stamp in timestamps.items()},
+        tracking_refs, overrides, settings,
+    )
+    for cheque in dashboard["cheques"]:
+        cheque["allocation"] = allocations.get(_payment_identifier(cheque, ALLOCATION_CHEQUE_KEYS).casefold())
+    dashboard["allocation_totals"] = totals
+    dashboard["partnership"] = {"start": settings[0].isoformat(), "muneeb_percent": format(settings[1] * 100, "f")}
 
 
 async def load_payment_dashboard():
@@ -2730,6 +2808,12 @@ async def load_payment_dashboard():
     dashboard = build_digidokaan_payment_dashboard(
         payments, shopify_orders=shopify_orders, live_tracking_statuses=live_statuses,
     )
+    try:
+        async with aiohttp.ClientSession() as client:
+            await load_cheque_allocations(client, dashboard, payments, shopify_orders)
+    except Exception:
+        app.logger.exception("Could not calculate partner-wise settlement allocations")
+        dashboard["allocation_error"] = "Partner allocations are unavailable. The cheque ledger is still shown."
     dispatch_dates = {
         str(item["tracking_number"]).strip(): item["dispatched_at"]
         for order in shopify_orders or []
@@ -2794,6 +2878,38 @@ def payments_page():
         payments_loading=state["running"], payments_error=state["error"],
         shipment_review=build_unsettled_shipment_review((state["dashboard"] or {}).get("shipments", [])),
     )
+
+
+@app.get("/payments/cheques.csv")
+def export_payments_cheques():
+    with payment_refresh_lock:
+        dashboard = payment_refresh_state["dashboard"]
+    if not dashboard or "allocation_totals" not in dashboard:
+        return "Cheque allocations are unavailable. Open Payments and wait for the refresh.", 503
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Cheque / Settlement", "Date", "Original amount (PKR)", "Muneeb's Share (PKR)",
+                     "Split Share (PKR)", "Unmatched (PKR)", "Reconciliation difference (PKR)", "Status", "Allocation"])
+    def safe_cell(value):
+        text = str(value or "")
+        return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
+
+    for cheque in dashboard["cheques"]:
+        allocation = cheque.get("allocation")
+        if not allocation:
+            continue
+        writer.writerow([
+            safe_cell(_payment_identifier(cheque, ALLOCATION_CHEQUE_KEYS)),
+            safe_cell(_payment_identifier(cheque, ("cheque_date", "settlement_date", "payment_date", "created_at"))),
+            *[f"{allocation[field] / 100:.2f}" for field in ("total", "muneeb", "split", "unmatched", "difference")],
+            safe_cell(_payment_identifier(cheque, ("status", "settlement_status"))),
+            "Received" if allocation["period"] == "paid" else "Expected",
+        ])
+    return output.getvalue(), 200, {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="digidokaan-cheque-allocations.csv"',
+        "Cache-Control": "no-store",
+    }
 
 
 def _digidokaan_rows(payload):

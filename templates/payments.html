@@ -14,6 +14,16 @@
   .pay-value.green { color:#18875d; } .pay-value.red { color:#c84a42; }
   .pay-card.primary { border-color:#cfd8ff; background:linear-gradient(145deg,#fff,#f7f9ff); }
   .pay-note { color:#949bad; font-size:11px; margin-top:5px; overflow-wrap:anywhere; }
+  .allocation-summary { padding:14px 17px; border-bottom:1px solid #edf0f5; }
+  .allocation-summary table { width:100%; border-collapse:collapse; font-size:12px; text-align:right; }
+  .allocation-summary th, .allocation-summary td { padding:6px; }
+  .allocation-summary th:first-child { text-align:left; }
+  .share-muneeb { color:#225a9a; }
+  .share-split { color:#176849; }
+  .share-sort { background:none; color:inherit; border:0; font:inherit; font-weight:700; cursor:pointer; padding:0; }
+  .allocation-review { margin-top:5px; }
+  .allocation-review summary { cursor:pointer; color:#8b4c18; }
+  .allocation-review ul { padding-inline-start:18px; }
   .pay-panel { width:100%; min-width:0; background:#fff; border:1px solid #e7eaf2; border-radius:13px; box-shadow:0 3px 12px rgba(34,48,84,.05); margin-bottom:18px; overflow:hidden; }
   .pay-panel-head { padding:15px 17px; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #edf0f5; }
   .pay-panel-head h2 { margin:0; font-size:15px; color:#30384d; }
@@ -49,6 +59,8 @@
     .pay-table td{display:flex;min-width:0;justify-content:space-between;gap:8px;padding:0;border:0;font-size:11px;text-align:right;overflow-wrap:anywhere}
     .pay-table td::before{content:attr(data-label);color:#929bad;font-size:9px;font-weight:800;text-transform:uppercase;text-align:left}
     .pay-table td[data-label="Status"],.pay-table td[data-label="Tracking"]{grid-column:1/-1}
+    .allocation-summary table { display:block; overflow-x:auto; white-space:nowrap; }
+    .allocation-review { text-align:left; }
   }
 </style>
 <div class="pay-wrap">
@@ -110,9 +122,46 @@
   <section class="pay-panel" data-pay-panel="cheques">
     <div class="pay-panel-head"><h2>Cheques and settlements</h2><div class="pay-panel-actions"><span class="pay-count">{{ payment_dashboard.cheques|length }} records</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-cheques-body" title="Fold section"><span class="pay-chevron">⌄</span></button></div></div>
     <div class="pay-panel-body" id="payment-cheques-body">
+    {% if payment_dashboard.allocation_totals %}
+    <div class="allocation-summary">
+      <p>Shopify orders created from {{ payment_dashboard.partnership.start }} in Asia/Karachi use a {{ payment_dashboard.partnership.muneeb_percent }}% Muneeb share. Earlier orders allocate 100% to Muneeb.</p>
+      <table aria-label="Partner allocation reconciliation">
+        <thead><tr><th>Allocation</th><th class="share-muneeb">Muneeb’s Share</th><th class="share-split">Split Share</th><th>Unmatched</th><th>Total cheque amount</th><th>Reconciliation difference</th></tr></thead>
+        <tbody>
+          {% for key, label in [('paid', 'Received · paid cheques'), ('expected', 'Expected · unpaid or unconfirmed')] %}
+          {% set totals = payment_dashboard.allocation_totals[key] %}
+          <tr><th scope="row">{{ label }} ({{ totals.cheques }})</th>{% for field in ['muneeb', 'split', 'unmatched', 'total', 'difference'] %}<td class="money">PKR {{ (totals[field] / 100)|format_currency }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p class="pay-note">Reconciliation difference is the cheque total less both confirmed shares and the unmatched amount. Open a cheque’s review details to inspect unresolved shipments.</p>
+      <a href="{{ url_for('export_payments_cheques') }}">Export cheque allocations CSV</a>
+    </div>
+    {% else %}<div class="pay-error">{{ payment_dashboard.allocation_error or "Partner allocations will appear after the next successful settlement refresh." }}</div>{% endif %}
     {% if payment_dashboard.cheques %}
-    <div class="pay-table-wrap"><table class="pay-table"><thead><tr><th>Cheque / settlement</th><th>Date</th><th>Amount</th><th>Status</th></tr></thead><tbody>
-      {% for row in payment_dashboard.cheques %}{% set cheque_status = (row.status or row.settlement_status or '')|lower %}<tr><td data-label="Settlement">{{ row.cheque_no or row.cheque_number or row.settlement_id or row.payment_id or '—' }}</td><td data-label="Date">{{ row.cheque_date or row.settlement_date or row.payment_date or row.created_at or '—' }}</td><td data-label="Amount" class="money">PKR {{ row.amount|default(row.cheque_amount, true)|default(row.settlement_amount, true)|default(0, true)|format_currency }}</td><td data-label="Status"><span class="status {% if ((' paid' in (' ' ~ cheque_status)) or 'clear' in cheque_status or 'complete' in cheque_status) and 'unpaid' not in cheque_status and 'not paid' not in cheque_status %}paid{% else %}pending{% endif %}">{{ row.status or row.settlement_status or 'Ready for payment' }}</span></td></tr>{% endfor %}
+    <div class="pay-table-wrap"><table class="pay-table" id="cheque-allocations"><thead><tr><th>Cheque / settlement</th><th>Date</th><th>Amount</th><th class="share-muneeb" aria-sort="none"><button type="button" class="share-sort" data-sort-share="muneeb">Muneeb’s Share ↕</button></th><th class="share-split" aria-sort="none"><button type="button" class="share-sort" data-sort-share="split">Split Share ↕</button></th><th>Status</th></tr></thead><tbody>
+      {% for row in payment_dashboard.cheques %}
+      {% set allocation = row.allocation %}
+      {% set cheque_status = (row.status or row.settlement_status or '')|lower %}
+      <tr>
+        <td data-label="Settlement">
+          {{ row.cheque_no or row.cheque_number or row.settlement_id or row.payment_id or row.batch_id or '—' }}
+          {% if allocation and allocation.review %}
+          <details class="allocation-review"><summary>Unmatched · PKR {{ (allocation.unmatched / 100)|format_currency }}</summary>
+            <ul>{% for item in allocation.review %}<li>
+              {% if item.tracking %}<a href="/track/{{ item.tracking|urlencode }}">{{ item.tracking }}</a> · {% endif %}
+              {% if item.reference %}Order {{ item.reference }} · {% endif %}
+              {{ item.reason }} · PKR {{ (item.amount / 100)|format_currency }}
+            </li>{% endfor %}</ul>
+          </details>
+          {% endif %}
+        </td>
+        <td data-label="Date">{{ row.cheque_date or row.settlement_date or row.payment_date or row.created_at or '—' }}</td>
+        <td data-label="Amount" class="money">PKR {{ row.amount|default(row.cheque_amount, true)|default(row.settlement_amount, true)|default(0, true)|format_currency }}</td>
+        <td data-label="Muneeb’s Share" class="money share-muneeb" data-share="muneeb" data-cents="{{ allocation.muneeb if allocation else '' }}">{% if allocation %}PKR {{ (allocation.muneeb / 100)|format_currency }}{% else %}—{% endif %}</td>
+        <td data-label="Split Share" class="money share-split" data-share="split" data-cents="{{ allocation.split if allocation else '' }}">{% if allocation %}PKR {{ (allocation.split / 100)|format_currency }}{% else %}—{% endif %}</td>
+        <td data-label="Status"><span class="status {% if (allocation and allocation.period == 'paid') or (not allocation and cheque_status in ['paid', 'cleared', 'completed', 'disbursed', 'transferred', 'success']) %}paid{% else %}pending{% endif %}">{{ row.status or row.settlement_status or 'Ready for payment' }}</span>{% if allocation and allocation.period == 'expected' %}<div class="muted">Expected allocation</div>{% endif %}</td>
+      </tr>{% endfor %}
     </tbody></table></div>
     {% else %}<div class="empty">No cheque or settlement records are currently available from DigiDokaan.</div>{% endif %}
     </div>
@@ -141,6 +190,25 @@
 {% endif %}
 <script>
   (() => {
+    const chequeTable = document.getElementById('cheque-allocations');
+    if (chequeTable) {
+      const buttons = [...chequeTable.querySelectorAll('[data-sort-share]')];
+      buttons.forEach((button) => button.addEventListener('click', () => {
+        const column = button.dataset.sortShare;
+        const heading = button.closest('th');
+        const ascending = heading.getAttribute('aria-sort') !== 'ascending';
+        buttons.forEach((other) => other.closest('th').setAttribute('aria-sort', 'none'));
+        heading.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+        const body = chequeTable.tBodies[0];
+        const value = (row) => row.querySelector(`[data-share="${column}"]`).dataset.cents;
+        const rows = [...body.rows].sort((a, b) => {
+          const left = value(a), right = value(b);
+          if (left === '' || right === '') return Number(left === '') - Number(right === '');
+          return (ascending ? 1 : -1) * (Number(left) - Number(right));
+        });
+        body.append(...rows);
+      }));
+    }
     const storageKey = 'alkaramat-payment-panels-v1';
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(storageKey) || '{}'); } catch (_) {}

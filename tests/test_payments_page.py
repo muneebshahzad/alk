@@ -7,6 +7,27 @@ import main
 
 
 class PaymentsPageTests(unittest.TestCase):
+    def test_cheque_allocation_columns_and_csv_use_same_snapshot(self):
+        paid = {"muneeb": 4000, "split": 2000, "unmatched": 100, "total": 6100,
+                "difference": 0, "cheques": 1, "review_rows": 1}
+        cheque = {"cheque_no": "C1", "amount": 61, "status": "Paid", "allocation": {
+            **paid, "period": "paid", "review": [{"tracking": "173000000000", "reference": "",
+                                                 "amount": 100, "reason": "Unknown order"}],
+        }}
+        dashboard = {"cards": [], "shipments": [], "cheques": [cheque],
+                     "allocation_totals": {"paid": paid, "expected": dict.fromkeys(paid, 0)},
+                     "partnership": {"start": "2026-12-16", "muneeb_percent": "50"}}
+        state = {"dashboard": dashboard, "running": False, "error": "", "retry_at": float("inf")}
+        with patch.object(main, "payment_refresh_state", state):
+            client = main.app.test_client()
+            html = client.get("/payments").get_data(as_text=True)
+            exported = client.get("/payments/cheques.csv")
+        self.assertIn("Muneeb’s Share", html)
+        self.assertIn("Unknown order", html)
+        self.assertIn("data-sort-share=\"split\"", html)
+        self.assertEqual(exported.status_code, 200)
+        self.assertIn(b"C1,,61.00,40.00,20.00,1.00,0.00,Paid,Received", exported.data)
+
     def test_saved_verified_snapshot_survives_restart_and_failed_refresh(self):
         state = {"dashboard": None, "running": True, "error": "", "retry_at": 0.0}
         cached = {
