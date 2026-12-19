@@ -49,6 +49,12 @@
   .advice-note { color:#8a6a2f; font-size:11px; }
   .advice-row { display:grid; grid-template-columns:minmax(190px,1.25fr) minmax(150px,.8fr) minmax(140px,.75fr) minmax(260px,1.35fr); align-items:center; gap:14px; padding:12px 14px; border-bottom:1px solid #f4e5c5; }
   .advice-row:last-child { border-bottom:0; }
+  .order-card-list { max-width:960px; }
+  {% if staff_view %}
+  @media (min-width: 980px) {
+    .abandoned-link-card, .advice-section, .order-card-list { max-width: none; }
+  }
+  {% endif %}
   .advice-customer { color:#303746; font-weight:800; font-size:13px; }
   .advice-meta { color:#7c8495; font-size:11px; margin-top:3px; }
   .advice-reason { color:#b33b32; font-size:12px; font-weight:800; }
@@ -475,7 +481,7 @@
       <span class="section-count" id="shopifyCount">0</span>
     </div>
 
-    <div style="padding:0 14px;display:flex;flex-direction:column;gap:10px;max-width:960px;" id="shopifyOrderList">
+    <div style="padding:0 14px;display:flex;flex-direction:column;gap:10px;" class="order-card-list" id="shopifyOrderList">
       {% for order in order_details %}
       {% set item0 = order.line_items[0] if order.line_items else {} %}
       {% set name  = item0.get('name') or order.customer_details.get('name') or '' %}
@@ -696,7 +702,7 @@
       <span style="background:rgba(248,92,44,0.1);color:#f85c2c;font-size:11px;font-weight:700;padding:1px 8px;border-radius:99px;">{{ darazOrders|length }}</span>
     </div>
 
-    <div style="padding:0 14px 20px;display:flex;flex-direction:column;gap:10px;max-width:960px;">
+    <div class="order-card-list" style="padding:0 14px 20px;display:flex;flex-direction:column;gap:10px;">
       {% for order in darazOrders %}
       <div class="card">
         <div class="card-head">

@@ -336,6 +336,86 @@
     }
     #setupPasskeyBtn { flex-basis:100%; }
     .menu-actions { flex-wrap:wrap; }
+    @media (min-width: 960px) {
+      body.staff-portal { padding: 0; background: #f5f7fb; }
+      .staff-portal .shell {
+        max-width: none;
+        height: 100vh;
+        height: 100dvh;
+        display: grid;
+        grid-template: "navigation toolbar" auto "navigation workspace" minmax(0, 1fr) / 192px minmax(0, 1fr);
+        gap: 0;
+      }
+      .staff-portal .hero {
+        grid-area: toolbar;
+        position: static;
+        border: 0;
+        border-bottom: 1px solid #dfe5ef;
+        border-radius: 0;
+        background: #fff;
+        padding: 10px 18px;
+        box-shadow: none;
+        backdrop-filter: none;
+      }
+      .staff-portal .hero-topline { justify-content: flex-start; }
+      .staff-portal .hero-actions { margin-left: auto; }
+      .staff-portal #menuToggleBtn, .staff-portal #menuCloseBtn { display: none; }
+      .staff-portal .iframe-card {
+        grid-area: workspace;
+        display: flex;
+        min-height: 0;
+        min-width: 0;
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+        backdrop-filter: none;
+      }
+      .staff-portal .viewer-frame { flex: 1; height: 100%; min-height: 0; }
+      .staff-portal .menu-overlay {
+        grid-area: navigation;
+        display: flex;
+        position: static;
+        min-height: 0;
+        background: #203f79;
+        backdrop-filter: none;
+      }
+      .staff-portal .menu-drawer {
+        position: static;
+        width: 100%;
+        min-height: 0;
+        padding: 14px 10px;
+        overflow-y: auto;
+        background: linear-gradient(180deg, #1a3a6b, #294ab0);
+        color: #fff;
+        border: 0;
+        transform: none;
+        box-shadow: none;
+        transition: none;
+      }
+      .staff-portal .menu-head { padding: 6px 10px 12px; }
+      .staff-portal .menu-list { grid-template-columns: 1fr; gap: 3px; }
+      .staff-portal .menu-nav-btn {
+        min-height: 40px;
+        flex-direction: row;
+        justify-content: flex-start;
+        padding: 8px 9px;
+        gap: 9px;
+        color: #edf3ff;
+        background: transparent;
+        border-color: transparent;
+        border-radius: 7px;
+        text-align: left;
+      }
+      .staff-portal .menu-nav-btn:hover,
+      .staff-portal .menu-nav-btn.active { background: #ffffff26; color: #fff; box-shadow: none; transform: none; }
+      .staff-portal .menu-nav-btn:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+      .staff-portal .tab-icon { width: 20px; text-align: center; flex-shrink: 0; }
+      .staff-portal .tab-label { font-size: 12px; line-height: 1.2; }
+      .staff-portal .menu-actions { padding-top: 12px; }
+      .staff-portal .menu-actions form { min-width: 100%; }
+      .staff-portal .menu-actions .primary-btn { background: #ffffff20; border: 1px solid #ffffff52; }
+      .staff-portal .notification-panel { top: 59px; left: 207px; }
+    }
     @media (max-width: 640px) {
       body { padding-bottom:max(82px,calc(68px + env(safe-area-inset-bottom))); }
       .hero { top:max(6px,env(safe-area-inset-top)); }
@@ -354,7 +434,7 @@
     }
   </style>
 </head>
-<body class="{% if view == 'login' and passkey_available and not login_error %}auto-passkey{% endif %}">
+<body class="{% if view == 'login' and passkey_available and not login_error %}auto-passkey{% endif %}{% if staff_shell and view == 'portal' %} staff-portal{% endif %}">
   <div class="shell">
     {% if view == 'login' %}
       <form class="login-card card" method="post" id="passwordLoginForm">
@@ -380,35 +460,6 @@
         <div class="app-hint">Install directly from your browser. No App Store or Play Store is required.</div>
       </form>
     {% else %}
-      <section class="hero card">
-        <div class="hero-topline">
-          <div class="notification-wrap">
-            <button class="icon-btn" type="button" id="notificationBtn" title="Notifications" aria-label="Notifications">🔔</button>
-            <span class="menu-badge" id="notificationBadge"></span>
-          </div>
-          <button class="brand-lockup" type="button" id="logoHomeBtn" style="background:none;border:none;padding:0;cursor:pointer;">
-            <img class="brand-icon" src="/static/alkaramat-logo-v2.png" alt="">
-          </button>
-          <div class="hero-actions">
-            <button class="icon-btn" type="button" data-install-app title="Install App" aria-label="Install App">↓</button>
-            <button class="icon-btn" type="button" id="addOrderBtn" title="Add Order">＋</button>
-            <button class="icon-btn" type="button" id="menuToggleBtn" title="Open Navigation">☰</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="card iframe-card">
-        <iframe id="toolFrame" class="viewer-frame" title="Portal tool view" src=""></iframe>
-      </section>
-
-      <nav class="bottom-nav" aria-label="Primary navigation">
-        <button type="button" data-bottom-section="dashboard"><span class="nav-glyph">⌂</span><span>Home</span></button>
-        <button type="button" data-bottom-section="employee-orders"><span class="nav-glyph">☷</span><span>Orders</span></button>
-        <button type="button" data-bottom-section="scanner"><span class="nav-glyph">▣</span><span>Scan</span></button>
-        <button type="button" data-bottom-section="{{ 'pending' if staff_shell else 'payments' }}"><span class="nav-glyph">{{ '◫' if staff_shell else '₨' }}</span><span>{{ 'Pending' if staff_shell else 'Payments' }}</span></button>
-        <button type="button" id="bottomMoreBtn"><span class="nav-glyph">•••</span><span>More</span></button>
-      </nav>
-
       <div class="menu-overlay" id="menuOverlay" aria-hidden="true">
         <aside class="menu-drawer" aria-label="Portal navigation">
           <div class="menu-head">
@@ -440,6 +491,35 @@
           </div>
         </aside>
       </div>
+      <section class="hero card">
+        <div class="hero-topline">
+          <div class="notification-wrap">
+            <button class="icon-btn" type="button" id="notificationBtn" title="Notifications" aria-label="Notifications">🔔</button>
+            <span class="menu-badge" id="notificationBadge"></span>
+          </div>
+          <button class="brand-lockup" type="button" id="logoHomeBtn" style="background:none;border:none;padding:0;cursor:pointer;">
+            <img class="brand-icon" src="/static/alkaramat-logo-v2.png" alt="">
+          </button>
+          <div class="hero-actions">
+            <button class="icon-btn" type="button" data-install-app title="Install App" aria-label="Install App">↓</button>
+            <button class="icon-btn" type="button" id="addOrderBtn" title="Add Order">＋</button>
+            <button class="icon-btn" type="button" id="menuToggleBtn" title="Open Navigation">☰</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card iframe-card">
+        <iframe id="toolFrame" class="viewer-frame" title="Portal tool view" src=""></iframe>
+      </section>
+
+      <nav class="bottom-nav" aria-label="Primary navigation">
+        <button type="button" data-bottom-section="dashboard"><span class="nav-glyph">⌂</span><span>Home</span></button>
+        <button type="button" data-bottom-section="employee-orders"><span class="nav-glyph">☷</span><span>Orders</span></button>
+        <button type="button" data-bottom-section="scanner"><span class="nav-glyph">▣</span><span>Scan</span></button>
+        <button type="button" data-bottom-section="{{ 'pending' if staff_shell else 'payments' }}"><span class="nav-glyph">{{ '◫' if staff_shell else '₨' }}</span><span>{{ 'Pending' if staff_shell else 'Payments' }}</span></button>
+        <button type="button" id="bottomMoreBtn"><span class="nav-glyph">•••</span><span>More</span></button>
+      </nav>
+
       <section class="notification-panel" id="notificationPanel" aria-label="Notifications">
         <div class="notification-head"><span>Notifications</span><button class="icon-btn" type="button" id="notificationCloseBtn">×</button></div>
         <div id="notificationContent"><div class="notification-empty">Loading notifications…</div></div>
@@ -667,21 +747,31 @@
 
       function updateActiveTab(sectionId) {
         document.querySelectorAll('.menu-nav-btn').forEach(button => {
-          button.classList.toggle('active', button.dataset.section === sectionId);
+          const current = button.dataset.section === sectionId;
+          button.classList.toggle('active', current);
+          if (current) button.setAttribute('aria-current', 'page');
+          else button.removeAttribute('aria-current');
         });
         document.querySelectorAll('[data-bottom-section]').forEach(button => {
           button.classList.toggle('active', button.dataset.bottomSection === sectionId);
         });
       }
 
+      const desktopStaffNavigation = window.matchMedia('(min-width: 960px)');
+
+      function usesDesktopNavigation() {
+        return document.body.classList.contains('staff-portal') && desktopStaffNavigation.matches;
+      }
+
       function openMenu() {
+        if (usesDesktopNavigation()) return;
         menuOverlay?.classList.add('open');
         menuOverlay?.setAttribute('aria-hidden', 'false');
       }
 
       function closeMenu() {
         menuOverlay?.classList.remove('open');
-        menuOverlay?.setAttribute('aria-hidden', 'true');
+        menuOverlay?.setAttribute('aria-hidden', String(!usesDesktopNavigation()));
       }
 
       function escapeHtml(value) {
@@ -754,6 +844,7 @@
         }
       });
       menuCloseBtn?.addEventListener('click', closeMenu);
+      desktopStaffNavigation.addEventListener('change', closeMenu);
       menuOverlay?.addEventListener('click', event => {
         if (event.target === menuOverlay) {
           closeMenu();
