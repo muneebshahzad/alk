@@ -60,13 +60,15 @@ def _quote(value):
     return '"' + re.sub(r'([\\":()])', r'\\\1', value) + '"'
 
 
-def _query_shopify(query, search):
+def _query_shopify(query, search=None, **variables):
     endpoint, token = get_graphql_endpoint(), get_graphql_token()
     if not endpoint or not token:
         raise RuntimeError("Shopify lookup is not configured")
+    if search is not None:
+        variables["search"] = search
     response = requests.post(
         endpoint,
-        json={"query": query, "variables": {"search": search}},
+        json={"query": query, "variables": variables},
         headers={"X-Shopify-Access-Token": token},
         timeout=(3, 8),
     )

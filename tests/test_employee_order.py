@@ -4,6 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
+from replacement_orders import money as order_money
+
 
 tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text())
 names = {"split_customer_name", "build_employee_invoice_payload", "create_shopify_employee_order"}
@@ -22,7 +24,7 @@ class FakeDraftOrder:
 
     def __init__(self):
         self.id = 44
-        self.order_id = 99
+        self.order_id = None
         self.name = "#1001"
         self.complete_payload = None
         self.__class__.instances.append(self)
@@ -32,6 +34,7 @@ class FakeDraftOrder:
 
     def complete(self, payload):
         self.complete_payload = payload
+        self.order_id = 99
         return True
 
     @classmethod
@@ -42,6 +45,7 @@ class FakeDraftOrder:
 namespace = {
     "json": json,
     "parse_money": parse_money,
+    "order_money": order_money,
     "shopify": SimpleNamespace(DraftOrder=FakeDraftOrder),
 }
 exec(compile(ast.Module(body=functions, type_ignores=[]), "main.py", "exec"), namespace)

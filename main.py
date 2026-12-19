@@ -17,6 +17,7 @@ from email.mime.text import MIMEText
 from flask import Flask, render_template, jsonify, request, flash, redirect, url_for, abort, session, send_from_directory, has_request_context
 from markupsafe import Markup
 from shopify_order_search import search_shopify_orders
+from replacement_orders import load_original_order, money as order_money, price_replacement
 from portal_access import employee_accounts, enforce_portal_access, valid_employee_session, verify_employee_password
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlencode, urlparse
@@ -39,6 +40,7 @@ from db import (
     load_admin_passkeys,
     load_employee_passkeys,
     load_employee_action_requests,
+    lock_portal_order,
     resolve_employee_action_request,
     load_delivery_followup_contacts,
     load_order_statuses,
@@ -3708,6 +3710,10 @@ def queue_shopify_cancellation(resource_id, tag, warehouse=""):
 
 
 def apply_employee_action(payload):
+    if payload["kind"] == "create_order":
+        result = create_portal_order_once(payload["order_payload"])
+        refresh_created_portal_order(result)
+        return f'{result["order_name"] or "Shopify order"} created.'
     if payload["kind"] == "courier_return":
         response = submit_portal_shipper_advice({
             "tracking_number": payload["tracking_number"], "advice_status": "return", "remarks": payload["remarks"],
@@ -5163,11 +5169,12 @@ def build_product_cost_rows(limit=250):
     return sorted(get_active_shopify_products(limit=limit), key=lambda row: str(row.get("title", "")).lower())
 
 
-def employee_catalog_order(payload):
+def employee_catalog_order(payload, *, allow_discount=False):
     if not isinstance(payload, dict):
         raise ValueError("Invalid order.")
     if (str(payload.get("payment_status") or "Unpaid").strip().casefold() != "unpaid"
-            or any(parse_money(payload.get(field), 0) != 0 for field in ("discount_amount", "delivery_charges"))
+            or order_money(payload.get("delivery_charges")) != 0
+            or (not allow_discount and order_money(payload.get("discount_amount")) != 0)
             or payload.get("custom_items")):
         raise ValueError("An admin must approve payment, discounts, manual shipping and custom items.")
     requested = payload.get("catalog_items") or []
@@ -5186,7 +5193,7 @@ def employee_catalog_order(payload):
             "variant_id": product["variant_id"], "title": product["title"], "image": product["image"],
             "price": product["price"], "quantity": int(quantity),
         })
-    return {**payload, "payment_status": "Unpaid", "discount_amount": 0, "delivery_charges": 0,
+    return {**payload, "payment_status": "Unpaid", "discount_amount": float(order_money(payload.get("discount_amount"))), "delivery_charges": 0,
             "catalog_items": items, "custom_items": []}
 
 
@@ -5256,15 +5263,30 @@ def build_employee_invoice_payload(order_name, customer_name, phone, city, addre
     }
 
 
-def create_shopify_employee_order(payload):
+def refresh_created_portal_order(result):
+    order_id = result.get("order_id")
+    if order_id:
+        threading.Thread(target=background_webhook_processor, args=(order_id,), daemon=True).start()
+
+
+def create_portal_order_once(payload):
+    request_id = payload.get("request_id")
+    if not request_id:
+        return create_shopify_employee_order(payload)
+    key = f"portal-order-draft:{request_id}"
+    with lock_portal_order(key):
+        return create_shopify_employee_order(payload, draft_key=key)
+
+
+def create_shopify_employee_order(payload, *, draft_key=None):
     customer_name = (payload.get("customer_name") or "").strip()
     phone = (payload.get("phone") or "").strip()
     city = (payload.get("city") or "").strip()
     address = (payload.get("address") or "").strip()
     payment_method = (payload.get("payment_method") or "").strip()
     payment_status = (payload.get("payment_status") or "Unpaid").strip().title()
-    discount_amount = parse_money(payload.get("discount_amount"))
-    delivery_charges = parse_money(payload.get("delivery_charges"))
+    discount_amount = float(order_money(payload.get("discount_amount")))
+    delivery_charges = float(order_money(payload.get("delivery_charges")))
     catalog_items = payload.get("catalog_items") or []
     custom_items = payload.get("custom_items") or []
     extra_notes = (payload.get("notes") or "").strip()
@@ -5309,24 +5331,48 @@ def create_shopify_employee_order(payload):
         f"Payment status: {payment_status}",
         f"Phone: {phone or 'Not provided'}",
     ]
+    replacement = payload.get("replacement_order")
+    if replacement:
+        note_lines.extend([f"Replacement for {replacement}", f'Exchange items: {payload["exchange_summary"]}'])
     if extra_notes:
         note_lines.append(f"Notes: {extra_notes}")
-    draft_order = shopify.DraftOrder()
+    subtotal = round(sum(parse_money(item.get("price")) * int(item.get("quantity") or 1)
+                         for item in catalog_items + normalized_custom_items), 2)
+    if discount_amount > subtotal:
+        raise ValueError("The discount cannot exceed the item subtotal.")
+    draft_record = json.loads(get_app_setting(draft_key, "{}")) if draft_key else {}
+    prior_draft = draft_record.get("id")
+    if draft_key:
+        fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        if prior_draft and draft_record["fingerprint"] != fingerprint:
+            raise ValueError("A draft was already saved for this submission. Reload Add Order before submitting changes.")
+    draft_order = shopify.DraftOrder.find(prior_draft) if prior_draft else shopify.DraftOrder()
     draft_order.line_items = line_items
     draft_order.note = "\n".join(note_lines)
     draft_order.tags = f"Employee Portal, {payment_method}, {payment_status}"
-    draft_order.shipping_address = {"first_name": first_name, "last_name": last_name or "Customer", "phone": phone, "address1": address, "city": city, "country": "Pakistan"}
+    if replacement:
+        draft_order.tags += ", Replacement"
+    address_details = {key: value for key, value in payload.get("replacement_address", {}).items() if value}
+    if "country_code" not in address_details:
+        address_details["country"] = "Pakistan"
+    draft_order.shipping_address = {"first_name": first_name, "last_name": last_name or "Customer", "phone": phone, "address1": address, "city": city, **address_details}
     draft_order.billing_address = draft_order.shipping_address
     draft_order.customer = {"first_name": first_name, "last_name": last_name or "Customer", "phone": phone}
     if discount_amount > 0:
-        draft_order.applied_discount = {"description": "Employee portal discount", "value_type": "fixed_amount", "value": discount_amount, "amount": discount_amount, "title": "Employee portal discount"}
+        label = "Exchange credit" if replacement else "Portal discount"
+        draft_order.applied_discount = {"description": label, "value_type": "fixed_amount", "value": discount_amount, "amount": discount_amount, "title": label}
     if delivery_charges > 0:
-        draft_order.shipping_line = {"title": "Delivery Charges", "price": delivery_charges, "custom": True}
-    if not draft_order.save():
-        raise RuntimeError(json.dumps(getattr(draft_order, "errors", {}) or {"error": "Could not save draft order"}))
-    # Shopify treats payment_pending=False as paid. Only an explicit Paid
-    # selection may take that path; COD and bank-deposit orders default Unpaid.
-    draft_order.complete({"payment_pending": payment_status != "Paid"})
+        draft_order.shipping_line = {"title": "Replacement charges" if replacement else "Delivery Charges", "price": delivery_charges, "custom": True}
+    if not prior_draft:
+        if not draft_order.save():
+            raise RuntimeError("Shopify could not save the draft order.")
+        if draft_key and not set_app_setting(draft_key, json.dumps({"id": draft_order.id, "fingerprint": fingerprint})):
+            raise RuntimeError("Draft saved but could not record its ID. Check Shopify before resubmitting.")
+    if not getattr(draft_order, "order_id", None):
+        if replacement and (getattr(draft_order, "total_price", None) is None
+                            or order_money(draft_order.total_price) != order_money(payload["expected_total"])):
+            raise ValueError("Shopify calculated a different total. Review the draft in Shopify before completing it.")
+        draft_order.complete({"payment_pending": payment_status != "Paid"})
     refreshed = shopify.DraftOrder.find(draft_order.id)
     order_id = getattr(refreshed, "order_id", None) or getattr(draft_order, "order_id", None)
     order_name = getattr(refreshed, "name", "") or getattr(draft_order, "name", "") or ""
@@ -5642,19 +5688,79 @@ def employee_portal_products():
     return jsonify({"success": True, "products": get_active_shopify_products(include_costs=False)})
 
 
+@app.post("/employee_portal/replacement/original")
+def employee_replacement_original():
+    data = request.get_json(silent=True)
+    reference = data.get("reference") if isinstance(data, dict) else None
+    if not isinstance(reference, str) or len(reference) > 160:
+        return jsonify({"success": False, "error": "Enter the original Shopify order number or ID."}), 400
+    try:
+        original = load_original_order(reference)
+        return jsonify({"success": True, "original": {key: value for key, value in original.items() if key != "address_details"}})
+    except ValueError as error:
+        return jsonify({"success": False, "error": str(error)}), 400
+    except (requests.RequestException, RuntimeError):
+        return jsonify({"success": False, "error": "Could not look up the original order in Shopify."}), 502
+
+
 @app.route("/employee_portal/create-order", methods=["POST"])
 def employee_portal_create_order():
     if not employee_portal_is_authenticated():
         return jsonify({"success": False, "error": "Unauthorized"}), 401
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
     try:
-        if not admin_portal_is_authenticated():
-            data = employee_catalog_order(data)
-        result = create_shopify_employee_order(data)
-        try:
-            order_details[:] = asyncio.run(getShopifyOrders())
-        except Exception as refresh_error:
-            print(f"Employee order created, but refresh failed: {refresh_error}")
+        if not isinstance(data, dict):
+            raise ValueError("Invalid order.")
+        request_id = data.get("request_id")
+        if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", request_id)):
+            raise ValueError("Invalid order request. Reopen Add Order and try again.")
+        for key in ("replacement_order", "replacement_address", "exchange_summary", "expected_total"):
+            data.pop(key, None)
+        for key in ("customer_name", "phone", "address", "city", "notes"):
+            value = data.get(key, "")
+            if not isinstance(value, str) or len(value) > 2000:
+                raise ValueError("Check the customer information and notes.")
+            data[key] = value.strip()
+        owner = admin_portal_is_authenticated()
+        replacement = data.get("order_type") == "replacement"
+        discount = order_money(data.get("discount_amount"))
+        if replacement:
+            original_id = data.get("original_id")
+            if not request_id or not isinstance(original_id, str) or not re.fullmatch(r"[0-9]{1,20}", original_id):
+                raise ValueError("Load the original order before creating a replacement.")
+            original = load_original_order(f"gid://shopify/Order/{original_id}")
+            data = price_replacement(data, original, get_active_shopify_products(include_costs=False))
+        elif not owner:
+            data = employee_catalog_order(data, allow_discount=bool(request_id))
+        if not owner and (replacement or discount):
+            if not data["customer_name"] or not data["phone"]:
+                raise ValueError("Customer name and phone number are required.")
+            if data.get("payment_method") not in {"Cash on Delivery", "Bank Deposit"}:
+                raise ValueError("Choose Cash on Delivery or Bank Deposit.")
+            subtotal = sum(order_money(item["price"]) * item["quantity"] for item in data["catalog_items"])
+            if order_money(data["discount_amount"]) > subtotal:
+                raise ValueError("The discount cannot exceed the item subtotal.")
+            total = data["expected_total"] if replacement else float(subtotal - discount)
+            items = ", ".join(f'{item["title"]} ×{item["quantity"]}' for item in data["catalog_items"])
+            details = f'Discount PKR {data["discount_amount"]:,.2f} · Total PKR {total:,.2f} · {data["payment_status"]}'
+            if replacement:
+                details = f'Exchange {data["exchange_summary"]} · Extra charges PKR {data["delivery_charges"]:,.2f} · {details}'
+            status = create_employee_action_request(f"create-order:{request_id}", {
+                "kind": "create_order",
+                "order_payload": data,
+                "requested_status": "Replacement order" if replacement else "Discounted order",
+                "order_id": data.get("replacement_order", "New order").lstrip("#"),
+                "item_title": items,
+                "customer_name": data["customer_name"],
+                "customer_city": data["city"],
+                "customer_phone": data["phone"],
+                "requested_by": employee_actor(),
+                "remarks": details,
+            })
+            message = "This order has already been approved." if status == "approved" else "Sent to admin for approval."
+            return jsonify({"success": True, "approval_required": True, "message": message})
+        result = create_portal_order_once(data)
+        refresh_created_portal_order(result)
         return jsonify(
             {
                 "success": True,

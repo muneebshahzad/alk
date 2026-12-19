@@ -398,6 +398,18 @@
       z-index: 40;
     }
     .modal-shell.open { display: flex; }
+    .modal-shell#addOrderModal { z-index: 70; }
+    body.order-editor-open { overflow: hidden; }
+    .embedded-orders .employee-bottom-nav, .order-editor-open .employee-bottom-nav { display: none; }
+    #addOrderModal .modal-card { max-height: calc(100dvh - 28px); overscroll-behavior: contain; }
+    #addOrderModal .submit-row { position: sticky; bottom: -18px; padding: 12px 0 max(12px, env(safe-area-inset-bottom)); background: #fffcf7; z-index: 2; }
+    #orderPricing { margin-top: 12px; font-weight: 700; font-size: 14px; }
+    .exchange-item { display: grid; grid-template-columns: minmax(0, 1fr) 72px; align-items: center; gap: 10px; padding: 6px 0; }
+    .exchange-item input { width: 100%; }
+    .exchange-items { margin: 8px 0; }
+    #draftOriginalStatus { margin: 8px 0; }
+    #toast { z-index: 80; }
+
     .modal-card {
       width: min(720px, 100%);
       max-height: calc(100vh - 28px);
@@ -885,15 +897,33 @@
     </div>
   </div>
 
-  <div class="modal-shell" id="addOrderModal" onclick="closeModalOnShell(event, 'addOrderModal')">
+  <div class="modal-shell" role="dialog" aria-modal="true" aria-labelledby="addOrderTitle" id="addOrderModal" onclick="closeModalOnShell(event, 'addOrderModal')">
     <div class="modal-card">
       <div class="modal-head">
         <div>
           <div class="eyebrow">New Shopify Order</div>
-          <div class="modal-title">Add order.</div>
+          <h2 class="modal-title" id="addOrderTitle">Add order</h2>
         </div>
         <button class="modal-close" type="button" onclick="closeModal('addOrderModal')">×</button>
       </div>
+
+      <div class="field" style="margin-bottom:14px;">
+        <label for="draftOrderType">Order type</label>
+        <select id="draftOrderType">
+          <option value="standard">New order</option>
+          <option value="replacement">Replacement order</option>
+        </select>
+      </div>
+      <section id="draftExchange" hidden>
+        <div class="field">
+          <label for="draftOriginal">Original Shopify order number or ID</label>
+          <input id="draftOriginal" type="text" maxlength="160" placeholder="#981…">
+        </div>
+        <button class="mini-btn" id="loadDraftOriginalBtn" type="button" onclick="loadDraftOriginal()">Find original order</button>
+        <p class="inline-helper" id="draftOriginalStatus" role="status"></p>
+        <div id="draftExchangeItems" class="exchange-items"></div>
+        <button class="mini-btn" type="button" id="copyExchangeItemsBtn" onclick="copyExchangeItems()" hidden>Replace with the same products</button>
+      </section>
 
       <div class="form-grid">
         <div class="field">
@@ -918,17 +948,18 @@
       <button class="mini-btn" type="button" onclick="addCatalogLine()">Add product</button>
 
       <div class="line-list" id="customLineList" style="margin-top:14px;"></div>
-      {% if can_adjust_order %}<button class="mini-btn" type="button" onclick="addCustomLine()">Add custom item</button>{% endif %}
+      {% if can_adjust_order %}<button class="mini-btn" id="addCustomDraftItem" type="button" onclick="addCustomLine()">Add custom item</button>{% endif %}
 
       <div class="form-grid" style="margin-top:16px;">
-{% if can_adjust_order %}        <div class="field">
-          <label for="draftDiscount">Discount Amount</label>
+        <div class="field" id="draftDiscountField">
+          <label for="draftDiscount">Discount (PKR)</label>
           <input id="draftDiscount" type="number" min="0" step="0.01" value="0">
-        </div>{% else %}<input type="hidden" id="draftDiscount" value="0">{% endif %}
-{% if can_adjust_order %}        <div class="field">
-          <label for="draftDeliveryCharges">Delivery Charges</label>
+          {% if not can_adjust_order %}<div class="inline-helper">Discounted orders go to an admin for approval.</div>{% endif %}
+        </div>
+        <div class="field" id="draftChargesField" {% if not can_adjust_order %}hidden{% endif %}>
+          <label for="draftDeliveryCharges" id="draftChargesLabel">Delivery charges (PKR)</label>
           <input id="draftDeliveryCharges" type="number" min="0" step="0.01" value="0">
-        </div>{% else %}<input type="hidden" id="draftDeliveryCharges" value="0">{% endif %}
+        </div>
         <div class="field">
           <label for="draftPaymentMethod">Payment Method</label>
           <select id="draftPaymentMethod">
@@ -936,7 +967,7 @@
             <option value="Bank Deposit">Bank Deposit</option>
           </select>
         </div>
-        <div class="field">
+        <div class="field" id="draftPaymentStatusField">
           <label for="draftPaymentStatus">Payment Status</label>
           <select id="draftPaymentStatus">
             <option value="Unpaid" selected>Unpaid</option>
@@ -950,6 +981,8 @@
         </div>
       </div>
 
+      <div id="orderPricing" aria-live="polite"></div>
+      <p class="inline-helper" id="draftOrderResult" role="status"></p>
       <div class="submit-row">
         <button class="mini-btn" type="button" onclick="closeModal('addOrderModal')">Close</button>
         <button class="mini-btn" type="button" id="submitDraftOrderBtn" onclick="submitDraftOrder()">Create Shopify Order</button>
@@ -959,6 +992,11 @@
 
   <script>
     const EMPLOYEE_PORTAL_MODE = {{ employee_portal_mode|tojson }};
+    const CAN_ADJUST_ORDER = {{ can_adjust_order|default(false)|tojson }};
+    if (window.parent !== window) document.documentElement.classList.add('embedded-orders');
+    let originalOrder = null;
+    let originalLookup;
+    let draftRequestId;
     const KNOWN_ORDER_STORAGE_KEY = 'tbEmployeePortalKnownOrders';
     const EMPLOYEE_ORDER_UI_STATE_KEY = 'tbEmployeeOrdersUiState';
     let ORDER_LIST_DATA = {{ all_orders|tojson }};
@@ -983,10 +1021,17 @@
 
     function openModal(id) {
       document.getElementById(id)?.classList.add('open');
+      if (id === 'addOrderModal') setOrderEditorOpen(true);
     }
 
     function closeModal(id) {
       document.getElementById(id)?.classList.remove('open');
+      if (id === 'addOrderModal') setOrderEditorOpen(false);
+    }
+
+    function setOrderEditorOpen(open) {
+      document.body.classList.toggle('order-editor-open', open);
+      if (window.parent !== window) window.parent.postMessage({ type: 'portal-order-editor', open }, window.location.origin);
     }
 
     function closeModalOnShell(event, id) {
@@ -1152,6 +1197,7 @@
         priceInput.value = product.price;
       }
       updateCatalogLinePreview(row);
+      renderOrderPricing();
       closeProductSearchResults(row);
     }
 
@@ -1208,8 +1254,12 @@
         </div>
         <div class="catalog-preview-shell"></div>
       `;
-      row.querySelector('.mini-btn.danger').addEventListener('click', () => row.remove());
+      row.querySelector('.mini-btn.danger').addEventListener('click', () => {
+        row.remove();
+        renderOrderPricing();
+      });
       const priceInput = row.querySelector('.catalog-price-input');
+      priceInput.readOnly = !CAN_ADJUST_ORDER || isReplacement();
       priceInput.addEventListener('input', () => {
         priceInput.dataset.touched = '1';
         updateCatalogLinePreview(row);
@@ -1268,7 +1318,10 @@
           </div>
         </div>
       `;
-      row.querySelector('.mini-btn.danger').addEventListener('click', () => row.remove());
+      row.querySelector('.mini-btn.danger').addEventListener('click', () => {
+        row.remove();
+        renderOrderPricing();
+      });
       if (prefill?.image) {
         row.dataset.imageData = prefill.image;
         const preview = row.querySelector('.custom-preview');
@@ -1308,6 +1361,7 @@
 
     async function openAddOrderModal() {
       openModal('addOrderModal');
+      draftRequestId ||= window.crypto.randomUUID();
       const submitButton = document.getElementById('submitDraftOrderBtn');
       submitButton.disabled = true;
       submitButton.textContent = 'Loading products...';
@@ -1317,11 +1371,9 @@
           addCatalogLine();
         }
         submitButton.disabled = false;
-        submitButton.textContent = 'Create Shopify Order';
-        const firstSearch = document.querySelector('#catalogLineList .catalog-product-search');
-        if (firstSearch && !firstSearch.value) {
-          firstSearch.focus();
-        }
+        renderOrderPricing();
+        const firstSearch = document.getElementById('draftOrderType');
+        firstSearch.focus();
       } catch (error) {
         submitButton.disabled = false;
         submitButton.textContent = 'Retry';
@@ -1348,16 +1400,179 @@
       })).filter((item) => item.title.trim());
     }
 
+    function isReplacement() {
+      return document.getElementById('draftOrderType').value === 'replacement';
+    }
+
+    function resetOriginalOrder() {
+      originalLookup?.abort();
+      document.getElementById('loadDraftOriginalBtn').disabled = false;
+      originalOrder = null;
+      document.getElementById('draftExchangeItems').replaceChildren();
+      document.getElementById('copyExchangeItemsBtn').hidden = true;
+      document.getElementById('draftOriginalStatus').textContent = '';
+      renderOrderPricing();
+    }
+
+    function updateOrderType() {
+      const replacement = isReplacement();
+      document.getElementById('draftExchange').hidden = !replacement;
+      document.getElementById('draftDiscountField').hidden = replacement;
+      document.getElementById('draftPaymentStatusField').hidden = replacement;
+      document.getElementById('draftChargesField').hidden = !replacement && !CAN_ADJUST_ORDER;
+      document.getElementById('draftChargesLabel').textContent = replacement ? 'Extra charges (PKR)' : 'Delivery charges (PKR)';
+      document.getElementById('draftDeliveryCharges').value = '0';
+      document.getElementById('draftOriginal').value = '';
+      document.getElementById('draftOrderResult').textContent = '';
+      document.getElementById('catalogLineList').replaceChildren();
+      document.getElementById('customLineList').replaceChildren();
+      const customButton = document.getElementById('addCustomDraftItem');
+      if (customButton) customButton.hidden = replacement;
+      addCatalogLine();
+      resetOriginalOrder();
+    }
+
+    async function loadDraftOriginal() {
+      resetOriginalOrder();
+      const term = document.getElementById('draftOriginal').value.trim();
+      const status = document.getElementById('draftOriginalStatus');
+      if (!term) {
+        status.textContent = 'Enter the original Shopify order number or ID.';
+        return;
+      }
+      const controller = new AbortController();
+      originalLookup = controller;
+      const button = document.getElementById('loadDraftOriginalBtn');
+      button.disabled = true;
+      status.textContent = 'Looking up the original order…';
+      try {
+        const response = await fetch('/employee_portal/replacement/original', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reference: term }),
+          signal: controller.signal,
+        });
+        const result = await response.json();
+        if (controller.signal.aborted) return;
+        if (!response.ok || !result.success) throw new Error(result.error || 'Original order lookup failed.');
+        originalOrder = result.original;
+        document.getElementById('draftCustomerName').value = originalOrder.customer_name;
+        document.getElementById('draftPhone').value = originalOrder.phone;
+        document.getElementById('draftAddress').value = originalOrder.address;
+        document.getElementById('draftCity').value = originalOrder.city;
+        const items = document.getElementById('draftExchangeItems');
+        for (const item of originalOrder.items) {
+          const label = document.createElement('label');
+          label.className = 'exchange-item';
+          const title = document.createElement('span');
+          title.textContent = `${item.title} · ${formatMoney(item.net_total)} for ${item.quantity}`;
+          const input = document.createElement('input');
+          input.type = 'number';
+          input.min = '0';
+          input.max = item.quantity;
+          input.step = '1';
+          input.value = '0';
+          input.dataset.exchangeId = item.id;
+          input.setAttribute('aria-label', `Quantity to exchange for ${item.title}`);
+          label.append(title, input);
+          items.append(label);
+        }
+        document.getElementById('copyExchangeItemsBtn').hidden = !originalOrder.items.length;
+        status.textContent = originalOrder.items.length
+          ? `${originalOrder.name} found. Enter the quantity to exchange for each item.`
+          : 'This order has no items available for exchange.';
+        renderOrderPricing();
+      } catch (error) {
+        if (!controller.signal.aborted) status.textContent = error.message || 'Original order lookup failed.';
+      } finally {
+        if (!controller.signal.aborted) button.disabled = false;
+      }
+    }
+
+    function selectedExchangeItems() {
+      return [...document.querySelectorAll('[data-exchange-id]')]
+        .filter(input => Number(input.value) > 0)
+        .map(input => ({ id: input.dataset.exchangeId, quantity: Number(input.value) }));
+    }
+
+    function copyExchangeItems() {
+      const selection = selectedExchangeItems();
+      if (!selection.length) {
+        showToast('Enter the quantities to exchange first.', false);
+        return;
+      }
+      const items = selection.map(({ id, quantity }) => ({
+        variant_id: originalOrder.items.find(item => item.id === id).variant_id, quantity,
+      }));
+      if (items.some(item => !findProductByVariantId(item.variant_id))) {
+        showToast('An original product is unavailable. Choose another catalog product.', false);
+        return;
+      }
+      document.getElementById('catalogLineList').replaceChildren();
+      items.forEach(addCatalogLine);
+      renderOrderPricing();
+    }
+
+    function renderOrderPricing() {
+      const replacement = isReplacement();
+      const catalog = collectCatalogItems();
+      const items = replacement ? catalog : [...catalog, ...collectCustomItems()];
+      const subtotal = items.reduce((sum, item) => sum + Math.round(Number(item.price) * 100) * Number(item.quantity), 0);
+      const extra = Math.round(Number(document.getElementById('draftDeliveryCharges').value) * 100);
+      let discount = Math.round(Number(document.getElementById('draftDiscount').value) * 100);
+      let hasExchange = false;
+      if (replacement) {
+        const outgoing = new Map();
+        for (const item of catalog) {
+          const id = String(item.variant_id);
+          outgoing.set(id, {
+            price: Math.round(Number(item.price) * 100),
+            quantity: (outgoing.get(id)?.quantity || 0) + Number(item.quantity),
+          });
+        }
+        const selection = selectedExchangeItems();
+        hasExchange = selection.length > 0;
+        const credit = selection.reduce((sum, selected) => {
+          const line = originalOrder.items.find(item => item.id === selected.id);
+          const replacementItem = outgoing.get(line.variant_id);
+          const sameQuantity = Math.min(selected.quantity, replacementItem?.quantity || 0);
+          if (replacementItem) replacementItem.quantity -= sameQuantity;
+          const sameProductCredit = sameQuantity * (replacementItem?.price || 0);
+          return sum + sameProductCredit + Math.round(Math.round(Number(line.net_total) * 100) * (selected.quantity - sameQuantity) / line.quantity);
+        }, 0);
+        discount = Math.min(subtotal, credit);
+      }
+      const due = subtotal - discount + extra;
+      const pricing = document.getElementById('orderPricing');
+      pricing.textContent = replacement
+        ? (hasExchange && items.length ? `Exchange credit ${formatMoney(discount / 100)} · Amount due ${formatMoney(due / 100)} · ${due === 0 ? 'Paid' : 'Unpaid'}` : 'Select the exchange items and replacement products to calculate the total.')
+        : `Total ${formatMoney(Math.max(0, due) / 100)}`;
+      document.getElementById('submitDraftOrderBtn').textContent = !CAN_ADJUST_ORDER && (replacement || discount > 0)
+        ? 'Send for approval' : 'Create Shopify Order';
+    }
+
     async function submitDraftOrder() {
       const button = document.getElementById('submitDraftOrderBtn');
+      const notice = document.getElementById('draftOrderResult');
+      notice.textContent = '';
+      const replacement = isReplacement();
+      const quantityInputs = [...document.querySelectorAll('[data-exchange-id], .catalog-qty-input')];
+      if (quantityInputs.some(input => !input.checkValidity())) {
+        notice.textContent = 'Check the selected quantities.';
+        return;
+      }
       button.disabled = true;
-      button.textContent = 'Creating...';
+      button.textContent = 'Submitting…';
       const payload = {
         customer_name: document.getElementById('draftCustomerName').value.trim(),
         phone: document.getElementById('draftPhone').value.trim(),
         city: document.getElementById('draftCity').value.trim(),
         address: document.getElementById('draftAddress').value.trim(),
-        discount_amount: document.getElementById('draftDiscount').value || 0,
+        request_id: draftRequestId,
+        order_type: replacement ? 'replacement' : 'standard',
+        original_id: originalOrder?.id,
+        exchange_items: replacement ? selectedExchangeItems() : [],
+        discount_amount: replacement ? 0 : document.getElementById('draftDiscount').value || 0,
         delivery_charges: document.getElementById('draftDeliveryCharges').value || 0,
         payment_method: document.getElementById('draftPaymentMethod').value,
         payment_status: document.getElementById('draftPaymentStatus').value,
@@ -1378,7 +1593,7 @@
           throw new Error(result.error || 'Could not create Shopify order');
         }
         closeModal('addOrderModal');
-        showToast(`${result.order_name || 'Order'} created`, true);
+        showToast(result.message || `${result.order_name || 'Order'} created`, true);
         if (result.invoice) {
           renderInvoiceData(result.invoice);
         }
@@ -1393,11 +1608,14 @@
         document.getElementById('draftPaymentMethod').value = 'Cash on Delivery';
         document.getElementById('draftPaymentStatus').value = 'Unpaid';
         document.getElementById('draftNotes').value = '';
+        document.getElementById('draftOrderType').value = 'standard';
+        updateOrderType();
+        draftRequestId = null;
       } catch (error) {
-        showToast(error.message || 'Could not create Shopify order', false);
+        notice.textContent = error.message || 'Could not create Shopify order';
       } finally {
         button.disabled = false;
-        button.textContent = 'Create Shopify Order';
+        renderOrderPricing();
       }
     }
 
@@ -1690,6 +1908,12 @@
       document.getElementById('lahoreOnlyToggle').addEventListener('change', applyLahoreFilter);
       if (EMPLOYEE_PORTAL_MODE) {
         document.getElementById('addOrderBtn').addEventListener('click', openAddOrderModal);
+        document.getElementById('draftOrderType').addEventListener('change', updateOrderType);
+        document.getElementById('draftOriginal').addEventListener('input', resetOriginalOrder);
+        document.getElementById('draftOriginal').addEventListener('keydown', event => {
+          if (event.key === 'Enter') loadDraftOriginal();
+        });
+        document.getElementById('addOrderModal').addEventListener('input', renderOrderPricing);
         document.addEventListener('click', (event) => {
           if (!event.target.closest('.product-search-wrap')) {
             document.querySelectorAll('.product-search-results').forEach((node) => node.classList.add('hidden'));
@@ -1702,7 +1926,7 @@
         pollForNewOrders(true);
         window.setInterval(() => pollForNewOrders(false), 60000);
         if (urlParams.get('show_add_order') === '1') {
-          window.setTimeout(() => openAddOrderModal(), 120);
+          openAddOrderModal();
         }
       }
     });

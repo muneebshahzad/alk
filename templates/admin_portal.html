@@ -428,6 +428,9 @@
         background:rgba(255,252,247,.96); border-top:1px solid var(--line);
         box-shadow:0 -10px 30px rgba(20,33,61,.1); backdrop-filter:blur(14px);
       }
+      body.order-editor-open { padding-bottom: 0; }
+      .order-editor-open .bottom-nav { display: none; }
+      .order-editor-open .viewer-frame { height: calc(100dvh - 76px); }
       .bottom-nav button { min-width:0; min-height:48px; border-radius:12px; background:transparent; color:var(--muted); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; font-size:10px; font-weight:800; }
       .bottom-nav button.active { color:var(--blue); background:rgba(38,103,255,.08); }
       .bottom-nav .nav-glyph { font-size:18px; line-height:1; }
@@ -800,7 +803,13 @@
         }
       }
 
+      window.addEventListener('message', event => {
+        if (event.origin !== window.location.origin || event.source !== toolFrame.contentWindow || event.data?.type !== 'portal-order-editor') return;
+        document.body.classList.toggle('order-editor-open', event.data.open === true);
+      });
+
       function openSection(sectionId, persist = true) {
+        document.body.classList.remove('order-editor-open');
         const section = getSectionById(sectionId);
         currentSectionId = section.id;
         toolFrame.src = section.src;
@@ -847,6 +856,7 @@
         }
       });
       addOrderBtn?.addEventListener('click', () => {
+        document.body.classList.add('order-editor-open');
         currentSectionId = 'employee-orders';
         updateActiveTab('employee-orders');
         localStorage.setItem(sectionStorageKey, 'employee-orders');

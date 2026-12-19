@@ -455,11 +455,12 @@
               <div class="approval-request {{ 'deliver' if approval.requested_status == 'Delivered in Lahore' else 'cancel' }}">
                 {{ approval.requested_status }}
               </div>
-              <div class="approval-title">#{{ approval.order_id }} • {{ approval.item_title }}</div>
+              <div class="approval-title">{% if approval.kind == 'create_order' and approval.order_id == 'New order' %}New order{% else %}#{{ approval.order_id }}{% endif %} • {{ approval.item_title }}</div>
               <div class="approval-meta">
                 {{ approval.customer_name or 'No customer name' }}{% if approval.customer_city %} • {{ approval.customer_city }}{% endif %}
                 {% if approval.customer_phone %}<br>{{ approval.customer_phone }}{% endif %}
                 {% if approval.tracking_number and approval.tracking_number != 'N/A' %}<br>{{ approval.tracking_number }}{% endif %}
+                {% if approval.kind == 'create_order' %}<br>{{ approval.order_payload.address }} · {{ approval.order_payload.payment_method }}{% endif %}
                 {% if approval.requested_by %}<br>Requested by {{ approval.requested_by }}{% endif %}
                 {% if approval.warehouse %} · {{ approval.warehouse }}{% endif %}
                 {% if approval.remarks %}<br>{{ approval.remarks }}{% endif %}

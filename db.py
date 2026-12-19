@@ -1,5 +1,6 @@
 import os
 import json
+from contextlib import closing, contextmanager
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -924,3 +925,13 @@ def resolve_employee_action_request(key, decision, apply):
                 WHERE request_key = %s
             """, ("approved" if decision == "approve" else "declined", key))
             return message
+
+
+@contextmanager
+def lock_portal_order(key):
+    """Keep concurrent retries from creating separate Shopify drafts."""
+    with closing(get_conn()) as conn, conn, conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+        if not cur.fetchone()[0]:
+            raise ValueError("This order is already being submitted. Wait and try again.")
+        yield
