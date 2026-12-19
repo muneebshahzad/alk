@@ -135,8 +135,10 @@ def test_aabroo_orders_are_available_to_scanner(monkeypatch):
     assert orders[0]["items"][0]["tracking_number"] == "22320269889521"
 
 
-def test_employee_return_report_tags_aabroo_store(monkeypatch):
+def test_employee_return_report_queues_aabroo_receipt(monkeypatch):
     tagged = []
+    queued = []
+    monkeypatch.setattr(main, "create_employee_action_request", lambda key, data: queued.append((key, data)) or "pending")
     monkeypatch.setattr(main, "build_employee_portal_orders", lambda: [{"source": "aabroo", "shopify_id": "987"}])
     monkeypatch.setattr(
         main,
@@ -154,11 +156,10 @@ def test_employee_return_report_tags_aabroo_store(monkeypatch):
     })
 
     assert response.status_code == 200
-    assert tagged == [
-        ("aabroo", "987", "Return Received", True),
-        ("aabroo", "987", "Azam Market", False),
-    ]
-    assert response.get_json()["tagged_by_source"] == {"Aabroo": 1}
+    assert tagged == []
+    assert queued[0][0] == "order:aabroo:987"
+    assert queued[0][1]["warehouse"] == "Azam Market"
+    assert response.get_json()["queued_count"] == 1
 
 
 def test_aabroo_accounting_includes_cod_and_vendor_cash(monkeypatch):

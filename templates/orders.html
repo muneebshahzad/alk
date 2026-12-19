@@ -724,7 +724,7 @@
       <h1>Pending orders.</h1>
       <div class="hero-toolbar">
         {% if employee_portal_mode %}
-          <button class="utility-btn hero-icon-btn" type="button" onclick="window.location.href='/employee_portal'" title="Back to Scanner" aria-label="Back to Scanner">←</button>
+          <button class="utility-btn hero-icon-btn" type="button" onclick="window.location.href='/employee_portal/scanner'" title="Back to Scanner" aria-label="Back to Scanner">←</button>
           <a class="utility-btn" href="{{ url_for('employee_portal_work') }}">Staff workspace</a>
           <button class="utility-btn hero-icon-btn" type="button" id="addOrderBtn" title="Add Order" aria-label="Add Order">＋</button>
           <button class="utility-btn hero-icon-btn" type="button" id="installBtn" hidden title="Install App" aria-label="Install App">＋</button>
@@ -850,7 +850,7 @@
 
   {% if employee_portal_mode %}
   <nav class="employee-bottom-nav" aria-label="Employee navigation">
-    <a href="/employee_portal"><strong>▣</strong><span>Scan</span></a>
+    <a href="/employee_portal/scanner"><strong>▣</strong><span>Scan</span></a>
     <a class="active" href="/employee_portal/orders"><strong>☷</strong><span>Orders</span></a>
     <a href="/employee_portal/orders?show_add_order=1"><strong>＋</strong><span>Add order</span></a>
     <a href="/employee_portal/load-sheets"><strong>▤</strong><span>Load Sheets</span></a>

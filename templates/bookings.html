@@ -37,8 +37,8 @@
           <div class="field"><label>Trax courier city</label><input class="courier-city" list="cityList" value="{{ order.city_match.name if order.city_match else '' }}"></div>
           <div class="field"><label>Service type</label><select class="service-type"></select></div>
           <div class="field"><label>Weight (kg)</label><input class="weight" type="number" min="0.1" step="0.1" value="0.5"></div>
-          <div class="field"><label>COD amount</label><input class="cod" type="number" min="0" step="1" value="{{ order.cod }}"></div>
-          <div class="field"><label>Parcel value</label><input class="parcel-value" type="number" min="0" value="{{ order.total }}"></div>
+          <div class="field"><label>COD amount</label><input class="cod" {% if staff_view %}readonly{% endif %} type="number" min="0" step="1" value="{{ order.cod }}"></div>
+          <div class="field"><label>Parcel value</label><input class="parcel-value" {% if staff_view %}readonly{% endif %} type="number" min="0" value="{{ order.total }}"></div>
           <div class="field wide"><label>Product description</label><input class="product-name" value="{% for i in order['items'] %}{{ i.product_title }}{% if not loop.last %}, {% endif %}{% endfor %}"></div>
           <div class="field wide"><label>Special instructions</label><textarea class="instructions"></textarea></div>
           <div class="item-picker"><strong>Select items and quantities</strong>

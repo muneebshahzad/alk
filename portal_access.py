@@ -24,6 +24,11 @@ EMPLOYEE_ENDPOINTS = {
     "employee_passkey_registration_verify", "employee_portal_work", "employee_book_order",
     "employee_delivery_contact", "employee_shipper_advice", "scan_single_order",
     "create_scanned_load_sheet", "update_status", "trax_booking_label", "tracking_summary",
+    "employee_portal_scanner", "tracking_home", "pending_orders", "abandoned_orders",
+    "mark_abandoned_viewed", "admin_notifications", "undelivered", "save_undelivered_contact",
+    "apply_tag", "apply_bulk_tag", "post_shipper_advice", "book_orders", "bookings_page",
+    "create_trax_bookings_api", "retry_trax_fulfillment", "mobile_orders", "employee_scan_lookup",
+    "scanner_page", "refresh_data", "refresh_data_status", "refresh_daraz_orders_page",
 }
 AABROO_ENDPOINTS = {"aabroo_portal_logout", "tracking_summary"}
 
@@ -94,6 +99,6 @@ def enforce_portal_access(is_admin, is_employee, aabroo_session_key):
     signed_in = is_employee() or session.get(aabroo_session_key)
     if api or signed_in:
         return jsonify({"success": False, "error": "Access denied."}), 403 if signed_in else 401
-    if endpoint in EMPLOYEE_ENDPOINTS:
+    if endpoint.startswith("employee_") and endpoint in EMPLOYEE_ENDPOINTS:
         return redirect(url_for("employee_portal", next=request.full_path.rstrip("?")))
     return redirect(url_for("admin_portal", next=request.full_path.rstrip("?")))

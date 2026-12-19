@@ -117,14 +117,15 @@ async function openOrderPreview(button){
 function closeOrderPreview(event){if(event&&event.target&&event.target.id!=='orderPreview')return;document.getElementById('orderPreview').classList.remove('open')}
 async function resolveReturnedOrder(button,tag){
   const label=button.dataset.orderLabel||'this order';
-  if(!window.confirm(`${tag} will cancel ${label} in Shopify and apply the dated “${tag}” tag. Continue?`))return;
+  const staff = {{ staff_view|default(false)|tojson }};
+  if(!window.confirm(staff ? `Send ${label} to admin for approval?` : `${tag} will cancel ${label} in Shopify and apply the dated “${tag}” tag. Continue?`))return;
   button.disabled=true;
   try{
     const response=await fetch('/apply_tag',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order_id:button.dataset.orderId,tag})});
     const data=await response.json();
     if(!response.ok||!data.success)throw new Error(data.error||`Could not mark ${tag}`);
-    showToast(`${label} marked ${tag}`);
-    window.location.reload();
+    showToast(data.approval_required ? data.message : `${label} marked ${tag}`);
+    if(data.approval_required){button.textContent="Awaiting approval";}else{window.location.reload();}
   }catch(error){showToast(error.message||'Request failed');button.disabled=false}
 }
 function sortUndeliveredCards(){const direction=document.getElementById('udSort').value;document.querySelectorAll('.ud-section .ud-list').forEach(list=>{const empty=list.querySelector('.js-section-empty');const cards=[...list.querySelectorAll('.ud-card')].sort((a,b)=>direction==='oldest'?Number(b.dataset.orderAge)-Number(a.dataset.orderAge):Number(a.dataset.orderAge)-Number(b.dataset.orderAge));cards.forEach(card=>list.insertBefore(card,empty))})}

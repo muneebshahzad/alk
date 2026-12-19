@@ -6,7 +6,7 @@
   <span class="topbar-title">Daraz Orders</span>
   <span class="section-count" style="background:rgba(248,92,44,.1);color:#f85c2c;">{{ darazOrders|length }}</span>
   <div style="flex:1;"></div>
-  <a class="btn" href="/daraz/orders" style="background:#f85c2c;color:#fff;text-decoration:none;">↻ Refresh</a>
+  <a class="btn" href="{{ url_for('refresh_daraz_orders_page', embedded=request.args.get('embedded')) }}" style="background:#f85c2c;color:#fff;text-decoration:none;">↻ Refresh</a>
   {% if daraz_oauth_url %}<a class="btn btn-outline" href="{{ daraz_oauth_url }}" style="text-decoration:none;">Connect Daraz</a>{% endif %}
 </div>
 

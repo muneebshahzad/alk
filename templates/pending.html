@@ -112,9 +112,9 @@
       <div class="stat-card"><div class="stat-icon" style="background:rgba(28,200,138,0.1)">📦</div><div><div class="stat-label">Unique Items</div><div class="stat-value" style="color:#1cc88a">{{ pending_items|length }}</div></div></div>
       <div class="stat-card"><div class="stat-icon" style="background:rgba(246,194,62,0.12)">🏷️</div><div><div class="stat-label">Booked</div><div class="stat-value" style="color:#f6c23e">{{ all_orders|selectattr('status', 'equalto', 'Booked')|list|length }}</div></div></div>
       <div class="stat-card"><div class="stat-icon" style="background:rgba(133,135,150,0.12)">⌛</div><div><div class="stat-label">Un-Booked</div><div class="stat-value" style="color:#858796">{{ all_orders|selectattr('status', 'equalto', 'Un-Booked')|list|length }}</div></div></div>
-      <div class="stat-card"><div class="stat-icon" style="background:rgba(54,185,204,0.12)">🪙</div><div><div class="stat-label">Items Cost</div><div class="stat-value" style="color:#36b9cc">PKR {{ summary.total_items_cost|format_number }}</div></div></div>
-      <div class="stat-card"><div class="stat-icon" style="background:rgba(28,200,138,0.12)">💳</div><div><div class="stat-label">Paid Value</div><div class="stat-value" style="color:#1cc88a">PKR {{ summary.paid_pending_value|format_number }}</div></div></div>
-      <div class="stat-card"><div class="stat-icon" style="background:rgba(231,74,59,0.10)">🧾</div><div><div class="stat-label">Unpaid Value</div><div class="stat-value" style="color:#e74a3b">PKR {{ summary.unpaid_pending_value|format_number }}</div></div></div>
+{% if not staff_view %}<div class="stat-card"><div class="stat-icon" style="background:rgba(54,185,204,0.12)">🪙</div><div><div class="stat-label">Items Cost</div><div class="stat-value" style="color:#36b9cc">PKR {{ summary.total_items_cost|format_number }}</div></div></div>{% endif %}
+{% if not staff_view %}<div class="stat-card"><div class="stat-icon" style="background:rgba(28,200,138,0.12)">💳</div><div><div class="stat-label">Paid Value</div><div class="stat-value" style="color:#1cc88a">PKR {{ summary.paid_pending_value|format_number }}</div></div></div>{% endif %}
+{% if not staff_view %}<div class="stat-card"><div class="stat-icon" style="background:rgba(231,74,59,0.10)">🧾</div><div><div class="stat-label">Unpaid Value</div><div class="stat-value" style="color:#e74a3b">PKR {{ summary.unpaid_pending_value|format_number }}</div></div></div>{% endif %}
     </div>
 
     <div class="section-grid">
@@ -132,7 +132,7 @@
         </div>
         <div class="summary-list" style="padding:12px;">
           {% for item in pending_items %}
-          <div class="summary-row" data-booked="{{ 1 if item.statuses.get('Booked', 0) else 0 }}" data-unbooked="{{ 1 if item.statuses.get('Un-Booked', 0) else 0 }}" data-booked-qty="{{ item.statuses.get('Booked', 0)|int }}" data-unbooked-qty="{{ item.statuses.get('Un-Booked', 0)|int }}" data-unit-cost="{{ item.unit_cost }}" data-dispatched="{{ 1 if item.has_dispatched else 0 }}" data-undispatched="{{ 1 if item.has_undispatched else 0 }}">
+          <div class="summary-row" data-booked="{{ 1 if item.statuses.get('Booked', 0) else 0 }}" data-unbooked="{{ 1 if item.statuses.get('Un-Booked', 0) else 0 }}" data-booked-qty="{{ item.statuses.get('Booked', 0)|int }}" data-unbooked-qty="{{ item.statuses.get('Un-Booked', 0)|int }}" {% if not staff_view %}data-unit-cost="{{ item.unit_cost }}"{% endif %} data-dispatched="{{ 1 if item.has_dispatched else 0 }}" data-undispatched="{{ 1 if item.has_undispatched else 0 }}">
             <div class="summary-thumb">
               {% if item.item_image %}<img src="{{ item.item_image }}" alt="">{% else %}📦{% endif %}
             </div>
@@ -145,8 +145,8 @@
               </div>
               <div class="summary-pricing">
                 <span>Price: PKR {{ item.unit_price|format_number }}</span>
-                <span>Cost: PKR {{ item.unit_cost|format_number }}</span>
-                <span data-filtered-total>Total: PKR {{ item.total_cost|format_number }}</span>
+                {% if not staff_view %}<span>Cost: PKR {{ item.unit_cost|format_number }}</span>{% endif %}
+                {% if not staff_view %}<span data-filtered-total>Total: PKR {{ item.total_cost|format_number }}</span>{% endif %}
               </div>
             </div>
             <div class="summary-qty" data-filtered-quantity>{{ item.quantity }}</div>
@@ -158,7 +158,7 @@
               data-quantity="{{ item.quantity|int }}"
               data-image="{{ item.item_image or '' }}"
               data-price="{{ item.unit_price }}"
-              data-cost="{{ item.unit_cost }}"
+              {% if not staff_view %}data-cost="{{ item.unit_cost }}"{% endif %}
               onclick="addVendorItemFromButton(this)"
               title="Add to vendor list"
             >+</button>
@@ -191,7 +191,7 @@
             <div class="vendor-custom-grid">
               <input class="vendor-input" id="customVendorName" type="text" placeholder="Product name" />
               <input class="vendor-input" id="customVendorImage" type="url" placeholder="Image URL" />
-              <input class="vendor-input" id="customVendorCost" type="number" min="0" step="0.01" value="0" placeholder="Cost" />
+              {% if not staff_view %}<input class="vendor-input" id="customVendorCost" type="number" min="0" step="0.01" value="0" placeholder="Cost" />{% endif %}
               <input class="vendor-input" id="customVendorQty" type="number" min="1" step="1" value="1" placeholder="Qty" />
             </div>
             <div class="vendor-custom-actions">
@@ -255,7 +255,7 @@
                     {% endif %}
                     · {{ item.status }}
                     {% if item.applied_status %} · {{ item.applied_status }}{% endif %}
-                    · Cost PKR {{ item.unit_cost|format_number }}
+                    {% if not staff_view %}· Cost PKR {{ item.unit_cost|format_number }}{% endif %}
                   </div>
                 </div>
                 <div class="item-qty">x{{ item.quantity }}</div>
@@ -267,7 +267,7 @@
                   data-quantity="{{ item.quantity|int }}"
                   data-image="{{ item.item_image or '' }}"
                   data-price="{{ item.unit_price }}"
-                  data-cost="{{ item.unit_cost }}"
+                  {% if not staff_view %}data-cost="{{ item.unit_cost }}"{% endif %}
                   onclick="addVendorItemFromButton(this)"
                   title="Add to vendor list"
                 >+</button>
@@ -294,7 +294,7 @@
                 <div class="money-line"><span>Discounts</span><strong>- PKR {{ order.total_discounts|format_number }}</strong></div>
                 {% endif %}
                 <div class="money-line"><span>Total</span><strong>PKR {{ order.total_price|format_number }}</strong></div>
-                <div class="money-line"><span>Pending items cost</span><strong>PKR {{ order.pending_total_cost|format_number }}</strong></div>
+                {% if not staff_view %}<div class="money-line"><span>Pending items cost</span><strong>PKR {{ order.pending_total_cost|format_number }}</strong></div>{% endif %}
               </div>
             </div>
           </div>
@@ -314,7 +314,7 @@
 {% endif %}
 {% if pending_ready %}
 <script>
-  const vendorStorageKey = 'sleekspace_vendor_list_v1';
+  const vendorStorageKey = {{ ('alkaramat_staff_picking_v1' if staff_view else 'sleekspace_vendor_list_v1')|tojson }};
   const pendingFilterStorageKey = 'alkaramat_pending_visibility_v1';
   let vendorItems = [];
 
@@ -805,8 +805,8 @@
           </div>
           <div class="vendor-money">
             <span>Price: PKR ${Number(item.price || 0).toLocaleString('en-PK')}</span>
-            <span>Cost: PKR <input class="vendor-input" style="max-width:90px;display:inline-block;margin-left:4px;" type="number" min="0" step="0.01" value="${Number(item.cost || 0)}" oninput="updateVendorCost(${index}, this.value)"></span>
-            <span>Total: PKR ${(Number(item.cost || 0) * Number(item.quantity || 0)).toLocaleString('en-PK')}</span>
+            {% if not staff_view %}<span>Cost: PKR <input class="vendor-input" style="max-width:90px;display:inline-block;margin-left:4px;" type="number" min="0" step="0.01" value="${Number(item.cost || 0)}" oninput="updateVendorCost(${index}, this.value)"></span>
+            <span>Total: PKR ${(Number(item.cost || 0) * Number(item.quantity || 0)).toLocaleString('en-PK')}</span>{% endif %}
           </div>
         </div>
         <button class="vendor-remove" type="button" onclick="removeVendorItem(${index})">×</button>

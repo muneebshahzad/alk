@@ -421,7 +421,7 @@
     </section>
     {% endif %}
 
-    {% if employee_approvals %}
+    {% if not staff_view and employee_approvals %}
     <div style="padding:10px 14px 0;display:flex;align-items:center;gap:8px;margin-bottom:8px;">
       <div style="width:24px;height:24px;border-radius:6px;background:#f2b632;display:flex;align-items:center;justify-content:center;font-size:12px;">🛂</div>
       <span style="font-size:13px;font-weight:700;color:#3a3b45;">Employee Approvals</span>
@@ -445,14 +445,21 @@
                 {{ approval.customer_name or 'No customer name' }}{% if approval.customer_city %} • {{ approval.customer_city }}{% endif %}
                 {% if approval.customer_phone %}<br>{{ approval.customer_phone }}{% endif %}
                 {% if approval.tracking_number and approval.tracking_number != 'N/A' %}<br>{{ approval.tracking_number }}{% endif %}
+                {% if approval.requested_by %}<br>Requested by {{ approval.requested_by }}{% endif %}
+                {% if approval.warehouse %} · {{ approval.warehouse }}{% endif %}
+                {% if approval.remarks %}<br>{{ approval.remarks }}{% endif %}
               </div>
             </div>
             <div class="approval-actions">
+              {% if approval.request_id %}
+              <button class="btn btn-danger" type="button" data-request="{{ approval.request_id }}" onclick="resolvePortalApproval(this, 'approve')">Approve</button>
+              <button class="btn btn-light" type="button" data-request="{{ approval.request_id }}" onclick="resolvePortalApproval(this, 'decline')">Decline</button>
+              {% else %}
               <button
                 class="btn {% if approval.requested_status == 'Delivered in Lahore' %}btn-success{% else %}btn-danger{% endif %}"
                 onclick="approveEmployeeRequest('{{ approval.order_id }}', '{{ approval.shopify_id }}', '{{ approval.tracking_number }}', '{{ approval.requested_status }}')">
                 {% if approval.requested_status == 'Delivered in Lahore' %}Approve Delivery{% else %}Approve Cancel{% endif %}
-              </button>
+              </button>{% endif %}
             </div>
           </div>
           {% endfor %}
@@ -1038,40 +1045,41 @@ function renderStats() {
   document.getElementById('statsStrip').innerHTML = `
     <div class="stat">
       <span class="stat-val" style="color:#4e73df">${ORDER_DATA.length}</span>
-      <span class="stat-pkr">Rs ${fmt(grandTotal)}</span>
+      {% if not staff_view %}<span class="stat-pkr">Rs ${fmt(grandTotal)}</span>{% endif %}
       <span class="stat-lbl">Total</span>
     </div>
     <div class="stat-div"></div>
     <div class="stat">
       <span class="stat-val" style="color:#4e73df">${counts['Booked']||0}</span>
-      <span class="stat-pkr">Rs ${fmt(totals['Booked']||0)}</span>
+      {% if not staff_view %}<span class="stat-pkr">Rs ${fmt(totals['Booked']||0)}</span>{% endif %}
       <span class="stat-lbl">Booked</span>
     </div>
     <div class="stat">
       <span class="stat-val" style="color:#8a8b96">${counts['Un-Booked']||0}</span>
-      <span class="stat-pkr">Rs ${fmt(totals['Un-Booked']||0)}</span>
+      {% if not staff_view %}<span class="stat-pkr">Rs ${fmt(totals['Un-Booked']||0)}</span>{% endif %}
       <span class="stat-lbl">Un-Booked</span>
     </div>
     <div class="stat">
       <span class="stat-val" style="color:#f6c23e">${counts['Out For Delivery']||0}</span>
-      <span class="stat-pkr">Rs ${fmt(totals['Out For Delivery']||0)}</span>
+      {% if not staff_view %}<span class="stat-pkr">Rs ${fmt(totals['Out For Delivery']||0)}</span>{% endif %}
       <span class="stat-lbl">Out For Del.</span>
     </div>
     <div class="stat">
       <span class="stat-val" style="color:#36b9cc">${inProcessCount}</span>
-      <span class="stat-pkr">Rs ${fmt(inProcessAmount)}</span>
+      {% if not staff_view %}<span class="stat-pkr">Rs ${fmt(inProcessAmount)}</span>{% endif %}
       <span class="stat-lbl">In Process</span>
     </div>
     <div class="stat">
       <span class="stat-val" style="color:#e74a3b">${retCnt}</span>
-      <span class="stat-pkr">Rs ${fmt(retAmt)}</span>
+      {% if not staff_view %}<span class="stat-pkr">Rs ${fmt(retAmt)}</span>{% endif %}
       <span class="stat-lbl">Returned</span>
     </div>
     <div class="stat">
       <span class="stat-val" style="color:#f6c23e">${counts['Need Attention']||0}</span>
-      <span class="stat-pkr">Rs ${fmt(totals['Need Attention']||0)}</span>
+      {% if not staff_view %}<span class="stat-pkr">Rs ${fmt(totals['Need Attention']||0)}</span>{% endif %}
       <span class="stat-lbl">Need Attention</span>
     </div>
+    {% if not staff_view %}
     <div class="stat-div"></div>
     <div class="stat">
       <span class="stat-val" style="color:#1cc88a;font-size:13px">${fmtFull(unpaidTotals.Delivered)}</span>
@@ -1099,6 +1107,7 @@ function renderStats() {
       <span class="stat-pkr">&nbsp;</span>
       <span class="stat-lbl">PKR Total</span>
     </div>
+    {% endif %}
   `;
   document.getElementById('shopifyCount').textContent = ORDER_DATA.length;
   document.getElementById('lastRefreshTime').textContent = new Date().toLocaleTimeString();
@@ -1191,15 +1200,43 @@ async function applyOrderMark(orderId, tag) {
   const result = await response.json();
   if (result.remove_from_list) removeOrderCard(orderId);
   if (!response.ok || !result.success) throw new Error(result.error || 'Request failed');
-  if (!result.remove_from_list) updateOrderCardAfterMark(orderId, tag);
+  if (!result.remove_from_list && !result.approval_required) updateOrderCardAfterMark(orderId, tag);
+  if (result.approval_required) {
+    const card = document.getElementById('order-card-' + orderId);
+    if (card && !card.querySelector('.approval-request')) {
+      const notice = document.createElement('div');
+      notice.className = 'approval-request cancel';
+      notice.textContent = 'Awaiting admin approval';
+      card.prepend(notice);
+    }
+  }
+  return result;
 }
 
 async function markOrder(orderId, tag) {
   try {
-    await applyOrderMark(orderId, tag);
-    showToast(`Marked as "${tag}"`);
+    const result = await applyOrderMark(orderId, tag);
+    showToast(result.approval_required ? result.message : `Marked as "${tag}"`);
   } catch (error) {
     showToast(error.message || 'Request failed');
+  }
+}
+
+async function resolvePortalApproval(button, decision) {
+  if (decision === 'approve' && !window.confirm('Approve this request and apply it now?')) return;
+  button.disabled = true;
+  try {
+    const response = await fetch('/employee_status/approve', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({request_id: button.dataset.request, decision})
+    });
+    const result = await response.json();
+    if (!response.ok || !result.success) throw new Error(result.error || 'Could not resolve the request');
+    showToast(result.message);
+    setTimeout(() => location.reload(), 800);
+  } catch (error) {
+    showToast(error.message);
+    button.disabled = false;
   }
 }
 
@@ -1316,7 +1353,7 @@ async function bulkMark(tag) {
     } catch(e) {}
     await new Promise(r => setTimeout(r, 400));
   }
-  showToast(`Applied "${tag}" to ${applied} of ${ids.length} orders`);
+  showToast({{ staff_view|default(false)|tojson }} && ['Cancelled', 'Returned'].includes(tag) ? `Sent ${applied} of ${ids.length} for approval` : `Applied "${tag}" to ${applied} of ${ids.length} orders`);
   clearSelection();
 }
 
@@ -1336,7 +1373,7 @@ async function applyReturnedToAll() {
     } catch(e) {}
     await new Promise(r => setTimeout(r, 600));
   }
-  showToast(`Applied "Returned" to ${applied} of ${toReturn.length} orders`);
+  showToast({{ staff_view|default(false)|tojson }} ? `Sent ${applied} of ${toReturn.length} for approval` : `Applied "Returned" to ${applied} of ${toReturn.length} orders`);
   updateBottomBar();
   btn.disabled = false;
 }
@@ -1399,7 +1436,7 @@ async function postBulkShipperAdvice(event) {
     return;
   }
   const label = action === 'return' ? 'Return' : 'Reattempt';
-  if (!window.confirm(`${label} ${rows.length} selected shipments?\n\nRemarks: ${remarks}\n\nThis instruction will be sent to DigiDokaan and the couriers.`)) return;
+  if (!window.confirm(`${label} ${rows.length} selected shipments?\n\nRemarks: ${remarks}\n\n${action === 'return' && {{ staff_view|default(false)|tojson }} ? 'An admin must approve before the couriers are instructed.' : 'This instruction will be sent to DigiDokaan and the couriers.'}`)) return;
 
   bulk.dataset.posting = 'true';
   const controls = [...section.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled)')];
@@ -1413,8 +1450,14 @@ async function postBulkShipperAdvice(event) {
       const errorNote = row.querySelector('.advice-error');
       errorNote.hidden = true;
       try {
-        await submitAdvice(row.querySelector('.advice-form').dataset.tracking, action, remarks);
-        removeAdviceRow(row);
+        const result = await submitAdvice(row.querySelector('.advice-form').dataset.tracking, action, remarks);
+        if (result.approval_required) {
+          row.dataset.awaitingApproval = 'true';
+          row.querySelector('.advice-submit').textContent = 'Awaiting approval';
+          row.querySelector('.advice-select').checked = false;
+        } else {
+          removeAdviceRow(row);
+        }
         posted += 1;
       } catch (error) {
         errorNote.textContent = error.message || 'Could not post shipper advice.';
@@ -1423,12 +1466,11 @@ async function postBulkShipperAdvice(event) {
     }
   } finally {
     delete bulk.dataset.posting;
-    controls.forEach(control => { control.disabled = false; });
+    controls.forEach(control => { control.disabled = Boolean(control.closest('[data-awaiting-approval]')); });
     updateAdviceSelection();
     const failed = rows.length - posted;
-    const summary = failed
-      ? `Posted ${posted} of ${rows.length}. ${failed} still selected for retry.`
-      : `Posted advice for ${posted} shipments.`;
+    const verb = action === 'return' && {{ staff_view|default(false)|tojson }} ? 'Sent for approval' : 'Posted advice';
+    const summary = failed ? `${verb} for ${posted} of ${rows.length}. ${failed} still selected for retry.` : `${verb} for ${posted} shipments.`;
     status.textContent = summary;
     showToast(summary);
   }
@@ -1449,7 +1491,7 @@ async function postShipperAdvice(button) {
     return;
   }
   const actionLabel = action === 'return' ? 'Return' : 'Reattempt';
-  if (!window.confirm(`${actionLabel} shipment ${trackingNumber}?\n\nRemarks: ${remarks}\n\nThis instruction will be sent to DigiDokaan and the courier.`)) return;
+  if (!window.confirm(`${actionLabel} shipment ${trackingNumber}?\n\nRemarks: ${remarks}\n\n${action === 'return' && {{ staff_view|default(false)|tojson }} ? 'An admin must approve before the courier is instructed.' : 'This instruction will be sent to DigiDokaan and the courier.'}`)) return;
   button.disabled = true;
   checkbox.disabled = true;
   updateAdviceSelection();
@@ -1457,7 +1499,7 @@ async function postShipperAdvice(button) {
   try {
     const result = await submitAdvice(trackingNumber, action, remarks);
     showToast(result.message || 'Shipper advice submitted successfully.');
-    removeAdviceRow(row);
+    if (result.approval_required) { button.textContent = "Awaiting approval"; } else { removeAdviceRow(row); }
   } catch (error) {
     showToast(error.message || 'Could not post shipper advice.');
     button.disabled = false;
@@ -1530,6 +1572,7 @@ function toggleDarazDetails(index) {
   button.style.transform = open ? 'rotate(180deg)' : '';
 }
 
+{% if not staff_view %}
 fetch('/daraz/token-status').then(r => r.json()).then(d => {
   const banner = document.getElementById('token-banner');
   const icon = document.getElementById('token-icon');
@@ -1573,5 +1616,6 @@ syncAttentionCards();
 renderStats();
 applyFilterSearch();
 updateBottomBar();
+{% endif %}
 </script>
 {% endblock %}

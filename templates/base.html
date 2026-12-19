@@ -127,18 +127,18 @@
     <nav class="sb-nav">
       <a href="/" class="sb-item {% if request.path == '/' %}active{% endif %}"><span class="sb-icon">🏠</span><span class="sb-item-label">Dashboard</span></a>
       <a href="/orders" class="sb-item {% if request.path == '/orders' %}active{% endif %}"><span class="sb-icon">🧾</span><span class="sb-item-label">Orders</span></a>
-      <a href="/aabroo-orders" class="sb-item {% if request.path.startswith('/aabroo-orders') %}active{% endif %}"><span class="sb-icon">🧵</span><span class="sb-item-label">Aabroo Ledger</span></a>
+      {% if not staff_view %}<a href="/aabroo-orders" class="sb-item {% if request.path.startswith('/aabroo-orders') %}active{% endif %}"><span class="sb-icon">🧵</span><span class="sb-item-label">Aabroo Ledger</span></a>{% endif %}
       <a href="/bookings" class="sb-item {% if request.path.startswith('/bookings') %}active{% endif %}"><span class="sb-icon">📦</span><span class="sb-item-label">Bookings</span></a>
       <a href="/scan" class="sb-item {% if request.path == '/scan' %}active{% endif %}"><span class="sb-icon">🔍</span><span class="sb-item-label">Scan</span></a>
       <a href="/pending" class="sb-item {% if request.path == '/pending' %}active{% endif %}"><span class="sb-icon">📋</span><span class="sb-item-label">Pending Orders</span></a>
       <a href="/abandoned" class="sb-item {% if request.path == '/abandoned' %}active{% endif %}"><span class="sb-icon">🛒</span><span class="sb-item-label">Abandoned Orders</span></a>
       <a href="/daraz/orders" class="sb-item {% if request.path.startswith('/daraz') %}active{% endif %}"><span class="sb-icon">🛍️</span><span class="sb-item-label">Daraz Orders</span></a>
-      <a href="/product-costs" class="sb-item {% if request.path == '/product-costs' %}active{% endif %}"><span class="sb-icon">💰</span><span class="sb-item-label">Product Costs</span></a>
-      <a href="/payments" class="sb-item {% if request.path == '/payments' %}active{% endif %}"><span class="sb-icon">💳</span><span class="sb-item-label">Payments</span></a>
-      <a href="/finance" class="sb-item {% if request.path.startswith('/finance') %}active{% endif %}"><span class="sb-icon">📊</span><span class="sb-item-label">Finance</span></a>
+      {% if not staff_view %}<a href="/product-costs" class="sb-item {% if request.path == '/product-costs' %}active{% endif %}"><span class="sb-icon">💰</span><span class="sb-item-label">Product Costs</span></a>{% endif %}
+      {% if not staff_view %}<a href="/payments" class="sb-item {% if request.path == '/payments' %}active{% endif %}"><span class="sb-icon">💳</span><span class="sb-item-label">Payments</span></a>{% endif %}
+      {% if not staff_view %}<a href="/finance" class="sb-item {% if request.path.startswith('/finance') %}active{% endif %}"><span class="sb-icon">📊</span><span class="sb-item-label">Finance</span></a>{% endif %}
       <a href="/undelivered" class="sb-item {% if request.path == '/undelivered' %}active{% endif %}"><span class="sb-icon">🚚</span><span class="sb-item-label">Undelivered Orders</span></a>
       <a href="/employee_portal" class="sb-item {% if request.path.startswith('/employee_portal') %}active{% endif %}"><span class="sb-icon">👷</span><span class="sb-item-label">Employee Portal</span></a>
-      <a href="/admin_portal" class="sb-item {% if request.path.startswith('/admin_portal') %}active{% endif %}"><span class="sb-icon">📱</span><span class="sb-item-label">Admin Portal</span></a>
+      {% if not staff_view %}<a href="/admin_portal" class="sb-item {% if request.path.startswith('/admin_portal') %}active{% endif %}"><span class="sb-icon">📱</span><span class="sb-item-label">Admin Portal</span></a>{% endif %}
       <a href="#" class="sb-item" id="refreshDataBtn" onclick="triggerRefresh(event)"><span class="sb-icon">🔄</span><span class="sb-item-label">Refresh Data</span></a>
     </nav>
     <!-- Sidebar toggle button -->

@@ -596,7 +596,7 @@
         </div>
       </section>
       <nav class="employee-bottom-nav" aria-label="Employee navigation" style="grid-template-columns:repeat(4,1fr);">
-        <a class="active" href="/employee_portal"><strong>▣</strong><span>Scan</span></a>
+        <a class="active" href="/employee_portal/scanner"><strong>▣</strong><span>Scan</span></a>
         <a href="/employee_portal/orders"><strong>☷</strong><span>Orders</span></a>
         <a href="/employee_portal/orders?show_add_order=1"><strong>＋</strong><span>Add order</span></a>
         <a href="/employee_portal/load-sheets"><strong>▤</strong><span>Load Sheets</span></a>
@@ -701,7 +701,7 @@
           generatedLoadSheetLink = '';
         } else {
           helper.textContent = 'Scan returned Alkaramat parcels. Report creation tags Shopify as Return Received (today).';
-          reportBtn.textContent = 'Create Return Report';
+          reportBtn.textContent = {{ ('Send return for approval' if staff_view else 'Create Return Report')|tojson }};
           reportBtn.className = 'primary-btn return';
           reportBtn.style.display = 'block';
           queueTitle.textContent = 'Return Queue';
@@ -986,6 +986,7 @@
         const sourceCounts = Object.entries(result.tagged_by_source || {})
           .map(([source, count]) => `${count} ${source}`)
           .join(', ');
+        if (result.queued_count) { showToast(`${result.queued_count} return(s) sent for admin approval`, true); return; }
         showToast(`Created ${label} report • ${sourceCounts || result.tagged_count + ' tagged'}`, true);
       }
 

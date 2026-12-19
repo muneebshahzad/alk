@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#14213d">
-  <title>Alkaramat Admin Portal</title>
-  <link rel="manifest" href="/admin_portal-manifest.webmanifest">
+  <title>Alkaramat {{ "Employee" if staff_shell else "Admin" }} Portal</title>
+  <link rel="manifest" href="{{ url_for('employee_portal_manifest' if staff_shell else 'admin_portal_manifest') }}">
   <link rel="icon" href="/static/employee-portal-icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="192x192" href="/static/admin-portal-icon-v2-192.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -362,11 +362,12 @@
         <a class="brand-lockup" href="#">
           <img class="brand-icon" src="/static/alkaramat-logo-v2.png" alt="Alkaramat">
         </a>
-        <h1>Admin mobile.</h1>
-        <p class="subcopy">Secure mobile access to orders, tracking and payments.</p>
+        <h1>{{ "Staff sign-in" if staff_shell else "Admin mobile." }}</h1>
+        <p class="subcopy">{{ "Sign in to manage orders and shipments." if staff_shell else "Secure mobile access to orders, tracking and payments." }}</p>
         {% if login_error %}
           <div class="error">{{ login_error }}</div>
         {% endif %}
+        {% if staff_shell and named_accounts %}<input class="login-field password-fallback" type="text" name="username" placeholder="Username" aria-label="Username" autocomplete="username" required>{% endif %}
         <input class="login-field password-fallback" type="password" name="password" placeholder="Password" autocomplete="current-password" required>
         <div class="login-actions">
           <button class="primary-btn password-fallback" type="submit">Log in with password</button>
@@ -397,19 +398,19 @@
       </section>
 
       <section class="card iframe-card">
-        <iframe id="toolFrame" class="viewer-frame" title="Admin portal tool view" src=""></iframe>
+        <iframe id="toolFrame" class="viewer-frame" title="Portal tool view" src=""></iframe>
       </section>
 
       <nav class="bottom-nav" aria-label="Primary navigation">
         <button type="button" data-bottom-section="dashboard"><span class="nav-glyph">⌂</span><span>Home</span></button>
         <button type="button" data-bottom-section="employee-orders"><span class="nav-glyph">☷</span><span>Orders</span></button>
         <button type="button" data-bottom-section="scanner"><span class="nav-glyph">▣</span><span>Scan</span></button>
-        <button type="button" data-bottom-section="payments"><span class="nav-glyph">₨</span><span>Payments</span></button>
+        <button type="button" data-bottom-section="{{ 'pending' if staff_shell else 'payments' }}"><span class="nav-glyph">{{ '◫' if staff_shell else '₨' }}</span><span>{{ 'Pending' if staff_shell else 'Payments' }}</span></button>
         <button type="button" id="bottomMoreBtn"><span class="nav-glyph">•••</span><span>More</span></button>
       </nav>
 
       <div class="menu-overlay" id="menuOverlay" aria-hidden="true">
-        <aside class="menu-drawer" aria-label="Admin navigation">
+        <aside class="menu-drawer" aria-label="Portal navigation">
           <div class="menu-head">
             <div class="menu-title">Navigation</div>
             <button class="icon-btn" type="button" id="menuCloseBtn" title="Close Menu">×</button>
@@ -431,9 +432,9 @@
             {% endfor %}
           </div>
           <div class="menu-actions">
-            <button class="text-btn" type="button" id="setupPasskeyBtn">{% if passkey_available %}Add Passkey{% else %}Enable Face ID{% endif %}</button>
+            {% if not staff_shell %}<button class="text-btn" type="button" id="setupPasskeyBtn">{% if passkey_available %}Add Passkey{% else %}Enable Face ID{% endif %}</button>{% endif %}
             <button class="text-btn" type="button" id="openCurrentToolBtn">Open Tool</button>
-            <form method="post" action="/admin_portal/logout" style="margin:0;flex:1;">
+            <form method="post" action="{{ url_for('employee_portal_logout' if staff_shell else 'admin_portal_logout') }}" style="margin:0;flex:1;">
               <button class="primary-btn" type="submit" style="width:100%;">Logout</button>
             </form>
           </div>
@@ -448,7 +449,7 @@
 
   <dialog class="app-dialog" id="installDialog">
     <div class="dialog-body">
-      <h2>Install ALK Admin</h2>
+      <h2>Install Al Karamat {{ "Staff" if staff_shell else "Admin" }}</h2>
       <p id="installInstructions">Install this portal on your Home Screen for a full-screen app experience.</p>
       <div class="dialog-actions">
         <button class="secondary-btn" type="button" id="installCancelBtn">Close</button>
@@ -538,13 +539,13 @@
       if (!window.PublicKeyCredential) throw new Error('Passkeys are not supported by this browser.');
       button.disabled = true;
       try {
-        const options = await responseJson(await fetch('/admin_portal/passkeys/login/options', {method:'POST'}));
+        const options = await responseJson(await fetch({{ url_for('employee_passkey_login_options' if staff_shell else 'admin_passkey_login_options')|tojson }}, {method:'POST'}));
         const credential = await navigator.credentials.get({publicKey:prepareRequestOptions(options)});
-        const result = await responseJson(await fetch('/admin_portal/passkeys/login/verify', {
+        const result = await responseJson(await fetch({{ url_for('employee_passkey_login_verify' if staff_shell else 'admin_passkey_login_verify')|tojson }}, {
           method:'POST', headers:{'Content-Type':'application/json'},
           body:JSON.stringify({credential:publicKeyCredentialToJSON(credential),next:{{ next_url|default('')|tojson }}})
         }));
-        window.location.assign(result.redirect || '/admin_portal');
+        window.location.assign(result.redirect || {{ url_for('employee_portal' if staff_shell else 'admin_portal')|tojson }});
       } finally { button.disabled = false; }
     }
 
@@ -609,7 +610,7 @@
       registerPasskey(event.currentTarget).catch(error => showAppToast(error.message));
     });
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/admin_portal-sw.js').catch(() => {});
+      navigator.serviceWorker.register({{ url_for('employee_portal_service_worker' if staff_shell else 'admin_portal_service_worker')|tojson }}).catch(() => {});
     }
   </script>
 
@@ -617,6 +618,8 @@
     <script>
       const sections = {{ sections|tojson }};
       const defaultSection = {{ selected_section|tojson }};
+      const portalPath = {{ url_for('employee_portal' if staff_shell else 'admin_portal')|tojson }};
+      const sectionStorageKey = {{ ('alkStaffPortalSection' if staff_shell else 'tbAdminPortalSection')|tojson }};
       const toolFrame = document.getElementById('toolFrame');
       const logoHomeBtn = document.getElementById('logoHomeBtn');
       const addOrderBtn = document.getElementById('addOrderBtn');
@@ -651,7 +654,7 @@
             icon: '/static/admin-portal-icon-v2-192.png',
             badge: '/static/admin-portal-icon-v2-192.png',
             tag: event.tag,
-            data: {url: event.url || '/admin_portal'},
+            data: {url: event.url || portalPath},
           });
           seen.add(event.id);
         }
@@ -722,8 +725,8 @@
           };
         }
         if (persist) {
-          localStorage.setItem('tbAdminPortalSection', section.id);
-          history.replaceState(null, '', `/admin_portal?section=${encodeURIComponent(section.id)}`);
+          localStorage.setItem(sectionStorageKey, section.id);
+          history.replaceState(null, '', `${portalPath}?section=${encodeURIComponent(section.id)}`);
         }
         closeMenu();
       }
@@ -764,8 +767,8 @@
       addOrderBtn?.addEventListener('click', () => {
         currentSectionId = 'employee-orders';
         updateActiveTab('employee-orders');
-        localStorage.setItem('tbAdminPortalSection', 'employee-orders');
-        history.replaceState(null, '', '/admin_portal?section=employee-orders');
+        localStorage.setItem(sectionStorageKey, 'employee-orders');
+        history.replaceState(null, '', `${portalPath}?section=employee-orders`);
         toolFrame.src = '/employee_portal/orders?show_add_order=1';
         closeMenu();
       });
@@ -774,7 +777,7 @@
       });
       document.getElementById('bottomMoreBtn')?.addEventListener('click', openMenu);
 
-      const remembered = localStorage.getItem('tbAdminPortalSection');
+      const remembered = localStorage.getItem(sectionStorageKey);
       const requestedSection = new URLSearchParams(window.location.search).get('section');
       openSection(requestedSection || remembered || defaultSection, false);
       window.setTimeout(() => loadNotifications(false), 800);

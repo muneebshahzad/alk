@@ -1349,7 +1349,7 @@ const cell = confirmationRow.insertCell(0);
 
 cell.colSpan = 3;
 
-cell.innerHTML = `✅ **${tagType}** tag applied to **${count}** orders successfully. (${date})`;
+cell.textContent = data.queued_count ? `${data.queued_count} return(s) sent for admin approval.` : `✅ **${tagType}** tag applied to **${count}** orders successfully. (${date})`;
 
 
 

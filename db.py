@@ -292,6 +292,7 @@ def init_db():
                 _ensure_shipper_advice_actions_table(cur)
                 _ensure_digidokaan_terminal_cache_table(cur)
                 _ensure_finance_tables(cur)
+                _ensure_employee_action_requests(cur)
             conn.commit()
         _set_last_db_error("")
         print("DB initialized.")
@@ -858,3 +859,68 @@ def upsert_aghaje_order_item_cost_override(
         _set_last_db_error(str(e))
         print(f"DB upsert aghaje order item cost override error: {e}")
         return False
+
+
+def _ensure_employee_action_requests(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS employee_action_requests (
+            request_key TEXT PRIMARY KEY,
+            payload JSONB NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            resolved_at TIMESTAMPTZ
+        )
+    """)
+
+
+def create_employee_action_request(key, payload):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_employee_action_requests(cur)
+            cur.execute("""
+                INSERT INTO employee_action_requests (request_key, payload)
+                VALUES (%s, %s::jsonb)
+                ON CONFLICT (request_key) DO UPDATE
+                    SET payload = EXCLUDED.payload, status = 'pending',
+                        created_at = NOW(), resolved_at = NULL
+                    WHERE employee_action_requests.status = 'declined'
+                RETURNING status
+            """, (key, json.dumps(payload)))
+            row = cur.fetchone()
+            if row is None:
+                cur.execute("SELECT status FROM employee_action_requests WHERE request_key = %s", (key,))
+                row = cur.fetchone()
+            return row[0]
+
+
+def load_employee_action_requests():
+    with get_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            _ensure_employee_action_requests(cur)
+            cur.execute("""
+                SELECT request_key, payload, created_at
+                FROM employee_action_requests WHERE status = 'pending' ORDER BY created_at DESC
+            """)
+            return [{**row["payload"], "request_id": row["request_key"],
+                     "date": row["created_at"].isoformat()} for row in cur.fetchall()]
+
+
+def resolve_employee_action_request(key, decision, apply):
+    """Serialize decisions across workers. Failed provider actions remain pending."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_employee_action_requests(cur)
+            cur.execute("""
+                SELECT payload FROM employee_action_requests
+                WHERE request_key = %s AND status = 'pending'
+                FOR UPDATE SKIP LOCKED
+            """, (key,))
+            row = cur.fetchone()
+            if row is None:
+                return None
+            message = apply(row[0]) if decision == "approve" else "Request declined."
+            cur.execute("""
+                UPDATE employee_action_requests SET status = %s, resolved_at = NOW()
+                WHERE request_key = %s
+            """, ("approved" if decision == "approve" else "declined", key))
+            return message

@@ -31,11 +31,14 @@ import io
 import functools
 from db import (
     add_delivery_followup_contact,
+    create_employee_action_request,
     delete_order_status,
     get_app_setting,
     init_db,
     load_admin_passkeys,
     load_employee_passkeys,
+    load_employee_action_requests,
+    resolve_employee_action_request,
     load_delivery_followup_contacts,
     load_order_statuses,
     merge_app_setting_json_object,
@@ -610,8 +613,10 @@ def refresh_daraz_cache_if_needed(force=False):
 
 @app.context_processor
 def inject_daraz_context():
+    staff_view = employee_portal_is_authenticated() and not admin_portal_is_authenticated()
     return {
-        "daraz_oauth_url": get_daraz_authorize_url(),
+        "staff_view": staff_view,
+        "daraz_oauth_url": "" if staff_view else get_daraz_authorize_url(),
         "embedded_mode": request.args.get("embedded") == "1",
     }
 
@@ -1595,8 +1600,8 @@ def _admin_passkey_descriptors(passkeys):
 
 
 def employee_portal_safe_next_url(candidate):
-    if candidate and urlparse(candidate).path in {
-        "/employee_portal", "/employee_portal/orders", "/employee_portal/load-sheets", "/employee_portal/work"
+    if isinstance(candidate, str) and candidate.startswith("/employee_portal") and urlparse(candidate).path in {
+        "/employee_portal", "/employee_portal/scanner", "/employee_portal/orders", "/employee_portal/load-sheets", "/employee_portal/work"
     } and candidate.startswith("/employee_portal") and "\\" not in candidate:
         return candidate
     return url_for("employee_portal")
@@ -2236,7 +2241,7 @@ def create_trax_bookings_api():
     if not isinstance(requested, list) or not 1 <= len(requested) <= 30:
         return jsonify({"success": False, "error": "Select between 1 and 30 orders"}), 400
     with trax_booking_lock:
-        return submit_trax_bookings(requested)
+        return submit_trax_bookings(requested, employee=not admin_portal_is_authenticated())
 
 
 def submit_trax_bookings(requested, *, employee=False):
@@ -2740,6 +2745,12 @@ def pending_orders():
                 pending_refresh_state.update(running=False, failed=True, retry_at=time.monotonic() + 30)
         state = pending_refresh_state.copy()
     all_orders, pending_items, summary = state["snapshot"] or ([], [], {})
+    if not admin_portal_is_authenticated():
+        all_orders = [{**{k: v for k, v in order.items() if k != "pending_total_cost"},
+                       "items_list": [{k: v for k, v in item.items() if k not in {"unit_cost", "line_cost_total"}}
+                                      for item in order["items_list"]]} for order in all_orders]
+        pending_items = [{k: v for k, v in item.items() if k not in {"unit_cost", "total_cost"}} for item in pending_items]
+        summary = {}
     return render_template(
         "pending.html", all_orders=all_orders, pending_items=pending_items, summary=summary,
         pending_ready=state["snapshot"] is not None, pending_loading=initial_sync or state["running"],
@@ -3467,7 +3478,7 @@ def post_shipper_advice():
     return submit_portal_shipper_advice(request.get_json(silent=True) or {})
 
 
-def submit_portal_shipper_advice(data):
+def submit_portal_shipper_advice(data, expected_key=None):
     tracking_number = "".join(ch for ch in str(data.get("tracking_number") or "") if ch.isdigit())
     advice_status = str(data.get("advice_status") or "").strip().casefold()
     remarks = str(data.get("remarks") or "").strip()[:500]
@@ -3481,8 +3492,17 @@ def submit_portal_shipper_advice(data):
                 (row for row in pending if str(row.get("tracking_no") or "").strip() == tracking_number),
                 None,
             )
-            if not shipment:
-                raise ValueError("This shipment is no longer awaiting shipper advice.")
+            if not shipment or (expected_key and advice_request_key(shipment) != expected_key):
+                raise ValueError("This shipment is no longer awaiting that advice.")
+            if advice_status == "return" and not admin_portal_is_authenticated():
+                key = advice_request_key(shipment)
+                status = await asyncio.to_thread(create_employee_action_request, f"courier:{key}", {
+                    "kind": "courier_return", "source": "DigiDokaan", "advice_key": key,
+                    "tracking_number": tracking_number, "order_id": shipment.get("external_reference_no") or tracking_number,
+                    "requested_status": "Courier return", "requested_by": employee_actor(), "remarks": remarks,
+                    "customer_name": shipment.get("customer_name") or shipment.get("consignee_name") or "",
+                })
+                return None, {"status": status}
             result = await submit_shipper_advice(
                 client,
                 tracking_number,
@@ -3494,6 +3514,8 @@ def submit_portal_shipper_advice(data):
 
     try:
         result, shipment = asyncio.run(submit())
+        if result is None:
+            return jsonify({"success": True, "approval_required": True, "message": "Return sent to admin for approval."})
         request_key = advice_request_key(shipment)
         shipper_advice_action_cache.add(request_key)
         if not save_shipper_advice_action(request_key, tracking_number, advice_status, remarks):
@@ -3660,6 +3682,51 @@ def remove_cancelled_dashboard_order(order_id):
         ]
 
 
+CANCELLATION_TAGS = {"returned", "return submitted", "return received", "claim received", "cancelled", "canceled"}
+
+
+def queue_employee_cancellation(order, source, resource_id, tag, warehouse=""):
+    customer = order.get("customer_details") or {}
+    item = next(iter(order.get("line_items") or order.get("items") or []), {})
+    status = create_employee_action_request(f"order:{source}:{resource_id}", {
+        "kind": "cancel_order", "source": source, "shopify_id": str(resource_id),
+        "order_id": str(order.get("order_num") or order.get("order_id") or resource_id),
+        "requested_status": tag, "warehouse": warehouse, "requested_by": employee_actor(),
+        "customer_name": customer.get("name") or order.get("customer_name") or "",
+        "item_title": item.get("product_title") or item.get("title") or "",
+        "item_image": item.get("image_src") or item.get("image") or "",
+    })
+    return "Already approved." if status == "approved" else "Sent to admin for approval."
+
+
+def queue_shopify_cancellation(resource_id, tag, warehouse=""):
+    order = find_cached_order(resource_id)
+    if not order:
+        raise ValueError("Order is no longer in the order queue.")
+    return queue_employee_cancellation(order, "shopify", resource_id, tag, warehouse)
+
+
+def apply_employee_action(payload):
+    if payload["kind"] == "courier_return":
+        response = submit_portal_shipper_advice({
+            "tracking_number": payload["tracking_number"], "advice_status": "return", "remarks": payload["remarks"],
+        }, expected_key=payload["advice_key"])
+        result = (response[0] if isinstance(response, tuple) else response).get_json()
+        if not result.get("success"):
+            raise ValueError(result.get("error") or "Courier did not accept the return.")
+        return result["message"]
+
+    resource_id, source = payload["shopify_id"], payload["source"]
+    if source == "shopify":
+        cancel_order(resource_id)
+        remove_cancelled_dashboard_order(resource_id)
+    if not apply_employee_portal_order_tag(source, resource_id, payload["requested_status"]):
+        raise RuntimeError("Could not save the order's return or cancellation tag.")
+    if payload.get("warehouse") and not apply_employee_portal_order_tag(source, resource_id, payload["warehouse"], include_date=False):
+        raise RuntimeError("Could not save the warehouse tag.")
+    return "Order cancelled and inventory restock requested." if source == "shopify" else "Aabroo return receipt recorded."
+
+
 @app.route('/apply_tag', methods=['POST'])
 def apply_tag():
     data = request.json
@@ -3669,15 +3736,22 @@ def apply_tag():
     if not order_id or not tag:
         return jsonify({"success": False, "error": "order_id and tag are required."}), 400
 
-    cancellation_tags = {
-        "returned",
-        "return submitted",
-        "return received",
-        "claim received",
-        "cancelled",
-        "canceled",
-    }
-    if tag.casefold() in cancellation_tags:
+    if not admin_portal_is_authenticated():
+        if tag.casefold() in CANCELLATION_TAGS:
+            try:
+                message = queue_shopify_cancellation(order_id, tag)
+            except ValueError as error:
+                return jsonify({"success": False, "error": str(error)}), 404
+            except Exception:
+                app.logger.exception("Could not queue employee cancellation")
+                return jsonify({"success": False, "error": "Could not queue the request. Try again."}), 503
+            return jsonify({"success": True, "approval_required": True, "message": message})
+        if tag.casefold() not in {"delivered", "booked", "out for delivery", "being return", "confirmed", "call not attended"}:
+            return jsonify({"success": False, "error": "This status is not available to staff."}), 403
+        if not find_cached_order(order_id):
+            return jsonify({"success": False, "error": "Order not found."}), 404
+
+    if tag.casefold() in CANCELLATION_TAGS:
         try:
             cancel_order(order_id)
         except Exception as error:
@@ -3757,7 +3831,7 @@ def apply_bulk_tag():
     allowed_warehouse_tags = {'Azam Market', 'Engineer Town'}
 
     if (
-        not order_ids_to_tag
+        not isinstance(order_ids_to_tag, list) or not 1 <= len(order_ids_to_tag) <= 250
         or tag_type not in ['RETURNED', 'DISPATCHED', 'DELIVERED']
         or (tag_type in {'RETURNED', 'DISPATCHED'} and warehouse_tag not in allowed_warehouse_tags)
     ):
@@ -3766,7 +3840,21 @@ def apply_bulk_tag():
     today_date = datetime.now().strftime('%Y-%m-%d')
     results = []
 
+    staff = not admin_portal_is_authenticated()
+    queued_count = 0
     for order_shopify_id in order_ids_to_tag:
+        if staff and tag_type == "RETURNED":
+            try:
+                message = queue_shopify_cancellation(order_shopify_id, "Return Received", warehouse_tag)
+                results.append({"id": order_shopify_id, "status": "success", "message": message})
+                queued_count += 1
+            except Exception:
+                app.logger.warning("Could not queue a staff bulk return", exc_info=True)
+                results.append({"id": order_shopify_id, "status": "failed", "message": "Could not queue approval."})
+            continue
+        if staff and not find_cached_order(order_shopify_id):
+            results.append({"id": order_shopify_id, "status": "failed", "message": "Order not found."})
+            continue
         try:
             # 1. FIX FOR BUG #2: Sleep to prevent 429 (Shopify Limit)
             time.sleep(1.0) # Increased to 1.0s to be safe
@@ -3823,6 +3911,7 @@ def apply_bulk_tag():
     return jsonify({
         'success': True,
         'tag_applied': tag_type,
+        'queued_count': queued_count,
         'total_orders': len(order_ids_to_tag),
         'results': results
     }), 200
@@ -3888,13 +3977,20 @@ def tracking_home():
     except Exception as advice_error:
         print(f"Could not load DigiDokaan shipper advice: {advice_error}")
         shipper_advice_orders = []
-    total_order_value = sum(parse_money(order.get("total_price", 0)) for order in order_details)
+    owner = admin_portal_is_authenticated()
+    visible_orders = order_details if owner else [
+        {**{key: order[key] for key in ("id", "order_num", "order_id", "created_at", "total_price", "financial_status",
+                                       "status", "fulfillment_status", "tags", "line_items") if key in order},
+         "customer_details": {key: (order.get("customer_details") or {}).get(key) for key in ("name", "phone", "city", "address")}}
+        for order in order_details
+    ]
+    total_order_value = sum(parse_money(order.get("total_price", 0)) for order in visible_orders) if owner else 0
     return render_template(
         "track.html",
-        order_details=order_details,
+        order_details=visible_orders,
         darazOrders=daraz_orders,
         shipper_advice_orders=shipper_advice_orders,
-        employee_approvals=build_employee_approval_items(),
+        employee_approvals=build_employee_approval_items() if owner else [],
         total_order_value=total_order_value,
         abandoned_summary=get_abandoned_summary_safe(),
         delivery_followup_summary=get_delivery_followup_summary(),
@@ -4057,7 +4153,7 @@ def daraz_callback():
 
 @app.route('/daraz/orders')
 def refresh_daraz_orders_page():
-    rows = refresh_daraz_cache_if_needed(force=True)
+    rows = refresh_daraz_cache_if_needed(force=admin_portal_is_authenticated())
     return render_template('daraz.html', darazOrders=rows, error_message=daraz_last_error)
 
 
@@ -4200,8 +4296,10 @@ def mark_abandoned_viewed():
 
 @app.route('/api/admin/notifications')
 def admin_notifications():
-    if not admin_portal_is_authenticated():
+    if not employee_portal_is_authenticated():
         return jsonify({"success": False, "error": "Unauthorized"}), 401
+
+    portal = "/admin_portal" if admin_portal_is_authenticated() else "/employee_portal"
 
     async def load_notifications():
         async with aiohttp.ClientSession() as client:
@@ -4231,14 +4329,14 @@ def admin_notifications():
                 "title": name,
                 "age": relative_time_label(checkout.get("updated_at") or checkout.get("created_at")),
                 "amount": format_currency_amount(checkout.get("total_price"), checkout.get("presentment_currency") or checkout.get("currency") or "PKR"),
-                "url": "/admin_portal?section=abandoned",
+                "url": f"{portal}?section=abandoned",
             })
         advice_items = [{
             "id": f"advice:{str(item.get('tracking_no') or '')}:{str(item.get('status_date') or item.get('advice_date') or '')}",
             "tracking": str(item.get("tracking_no") or ""),
             "title": item.get("customer_name") or item.get("consignee_name") or "Shipment",
             "reason": item.get("courier_status_reason") or "Shipper advice required",
-            "url": "/admin_portal?section=dashboard",
+            "url": f"{portal}?section=dashboard",
         } for item in advice]
         return jsonify({
             "success": True,
@@ -4269,7 +4367,12 @@ def undelivered():
 
 @app.route('/undelivered/contact', methods=['POST'])
 def save_undelivered_contact():
-    return record_delivery_contact(request.get_json(silent=True) or {})
+    data = request.get_json(silent=True) or {}
+    if not admin_portal_is_authenticated() and not any(
+        str(order.get("id")) == str(data.get("order_id")) for order in build_undelivered_order_view(order_details)
+    ):
+        return jsonify({"success": False, "error": "Order is not in the delivery follow-up queue."}), 404
+    return record_delivery_contact(data)
 
 
 def record_delivery_contact(data):
@@ -4720,6 +4823,11 @@ def build_pending_orders_mobile_data(include_costs=True):
         print(f"Could not revalidate pending Trax shipments: {error}")
     all_orders = []
     statuses = load_order_statuses()
+    try:
+        pending_cancellations = {row["shopify_id"] for row in load_employee_action_requests()
+                                 if row.get("kind") == "cancel_order" and row.get("source") == "shopify"}
+    except Exception:
+        pending_cancellations = set()
     overrides = load_product_cost_overrides() if include_costs else {}
     shopify_products = get_active_shopify_products() if include_costs else []
     costs_by_variant = {
@@ -4819,7 +4927,7 @@ def build_pending_orders_mobile_data(include_costs=True):
                     "tracking_number": tracking_number,
                     "tracking_source": item.get("tracking_source") or "",
                     "status": item_status,
-                    "applied_status": statuses.get(key, ""),
+                    "applied_status": "Cancelled by Employee" if str(shopify_order.get("id") or shopify_order.get("shopify_id")) in pending_cancellations else statuses.get(key, ""),
                 }
             )
         if not items:
@@ -4966,6 +5074,10 @@ def build_employee_approval_items():
                     "tags": shopify_order.get("tags", []),
                 }
             )
+    try:
+        approvals.extend(load_employee_action_requests())
+    except Exception:
+        app.logger.warning("Could not load new employee approval requests", exc_info=True)
     return sorted(approvals, key=lambda item: parse_date_timestamp(item.get("date")), reverse=True)
 
 
@@ -5064,18 +5176,24 @@ def employee_catalog_order(payload):
             "catalog_items": items, "custom_items": []}
 
 
-def build_admin_mobile_sections():
-    return [
+def build_admin_mobile_sections(staff=False):
+    sections = [
         {"id": "dashboard", "label": "Dashboard", "icon": "home", "src": "/?embedded=1"},
-        {"id": "scanner", "label": "Scanner", "icon": "scan", "src": "/employee_portal"},
+        {"id": "scanner", "label": "Scanner", "icon": "scan", "src": "/employee_portal/scanner"},
         {"id": "load-sheets", "label": "Load Sheets", "icon": "orders", "src": "/employee_portal/load-sheets"},
         {"id": "employee-orders", "label": "Orders", "icon": "orders", "src": "/employee_portal/orders"},
         {"id": "pending", "label": "Pending", "icon": "pending", "src": "/pending?embedded=1"},
         {"id": "abandoned", "label": "Abandoned", "icon": "abandoned", "src": "/abandoned?embedded=1"},
+        {"id": "bookings", "label": "Bookings", "icon": "orders", "src": "/bookings?embedded=1"},
+        {"id": "followup", "label": "Delivery follow-up", "icon": "pending", "src": "/undelivered?embedded=1"},
+        {"id": "daraz", "label": "Daraz Orders", "icon": "orders", "src": "/daraz/orders?embedded=1"},
+        {"id": "picking", "label": "Picking list", "icon": "orders", "src": "/employee_portal/work?view=picking"},
+        {"id": "shipments", "label": "Shipments", "icon": "orders", "src": "/employee_portal/work?view=shipments"},
         {"id": "payments", "label": "Payments", "icon": "payments", "src": "/payments?embedded=1"},
         {"id": "finance", "label": "Finance", "icon": "finance", "src": "/finance?embedded=1"},
         {"id": "product-costs", "label": "Product Costs", "icon": "cost", "src": "/product-costs?embedded=1"},
     ]
+    return [section for section in sections if not staff or section["id"] not in {"payments", "finance", "product-costs"}]
 
 
 def split_customer_name(name):
@@ -5210,6 +5328,8 @@ def create_shopify_employee_order(payload):
 
 @app.route("/orders")
 def mobile_orders():
+    if not admin_portal_is_authenticated():
+        return employee_portal_orders()
     return render_template("orders.html", all_orders=build_pending_orders_mobile_data(), employee_portal_mode=False)
 
 
@@ -5225,11 +5345,22 @@ def employee_portal():
             session[EMPLOYEE_PORTAL_SESSION_KEY] = identity
             session.permanent = True
             return redirect(next_url)
-        return render_template("employee_portal.html", view="login", login_error="Sign-in failed. Try again.", next_url=next_url, named_accounts=employee_accounts() is not None, passkey_available=employee_accounts() is None and bool(load_employee_passkeys())), 401
+        return render_template("admin_portal.html", view="login", staff_shell=True, login_error="Sign-in failed. Try again.", next_url=next_url, named_accounts=employee_accounts() is not None, passkey_available=employee_accounts() is None and bool(load_employee_passkeys())), 401
     named_accounts = employee_accounts() is not None
     if not employee_portal_is_authenticated():
-        return render_template("employee_portal.html", view="login", login_error="", next_url=next_url,
+        return render_template("admin_portal.html", view="login", staff_shell=True, login_error="", next_url=next_url,
                                named_accounts=named_accounts, passkey_available=not named_accounts and bool(load_employee_passkeys()))
+    sections = build_admin_mobile_sections(staff=True)
+    selected = request.args.get("section", "dashboard")
+    if selected not in {section["id"] for section in sections}:
+        selected = "dashboard"
+    return render_template("admin_portal.html", view="portal", staff_shell=True, sections=sections,
+                           selected_section=selected, passkey_available=False)
+
+
+@app.get("/employee_portal/scanner")
+def employee_portal_scanner():
+    named_accounts = employee_accounts() is not None
     return render_template("employee_portal.html", view="portal", employee_orders=build_employee_portal_orders(),
                            named_accounts=named_accounts, passkey_available=not named_accounts and bool(load_employee_passkeys()))
 
@@ -5292,7 +5423,7 @@ def employee_passkey_login_verify():
         session.pop(AABROO_PORTAL_SESSION_KEY, None)
         session[EMPLOYEE_PORTAL_SESSION_KEY] = True
         session.permanent = True
-        return jsonify({"success": True, "redirect": url_for("employee_portal")})
+        return jsonify({"success": True, "redirect": employee_portal_safe_next_url(data.get("next"))})
     except Exception as error:
         print(f"Employee passkey login failed: {error}")
         return jsonify({"success": False, "error": "Fingerprint login was not verified."}), 401
@@ -5320,33 +5451,58 @@ def employee_actor():
 
 
 def employee_trax_booking_payload(data, cities):
-    order = find_cached_order(str(data.get("order_id") or ""))
-    if not order or order.get("cancelled_at") or str(order.get("id")) in cancelled_dashboard_order_ids:
-        raise ValueError("This order is no longer available.")
-    items = order.get("line_items") or []
-    unbooked = [
-        item for item in items if item.get("line_item_id")
-        and int(item.get("fulfillable_quantity", item.get("quantity")) or 0) > 0
-        and str(item.get("tracking_number") or "N/A") == "N/A"
-    ]
-    if not unbooked or any(str(item.get("tracking_number") or "N/A") != "N/A" for item in items):
-        raise ValueError("Only entirely unbooked orders can be booked here. Ask an admin about split shipments.")
-    customer = order.get("customer_details") or {}
-    city = match_trax_city(customer.get("city"), cities)
+    requested_orders = data.get("orders") or [data]
+    if not isinstance(requested_orders, list) or not 1 <= len(requested_orders) <= 30:
+        raise ValueError("Select between 1 and 30 orders.")
+    order_selections = []
+    cod = parcel_value = 0
+    shipping_customer = None
+    for selection in requested_orders:
+        resource_id = str(selection.get("order_id") or "")
+        if any(row["order_id"] == resource_id for row in order_selections):
+            raise ValueError("Select each order once.")
+        order = find_cached_order(resource_id)
+        if not order or order.get("cancelled_at") or resource_id in cancelled_dashboard_order_ids:
+            raise ValueError("This order is no longer available.")
+        items = order.get("line_items") or []
+        available = [
+            {"line_item_id": item["line_item_id"], "quantity": int(item.get("fulfillable_quantity", item.get("quantity")) or 0)}
+            for item in items
+            if item.get("line_item_id") and int(item.get("fulfillable_quantity", item.get("quantity")) or 0) > 0
+            and str(item.get("tracking_number") or "N/A") == "N/A"
+        ]
+        selected = validate_booking_selection(order, selection.get("items") if "items" in selection else available)
+        selected_quantities = {str(row["line_item_id"]): row["quantity"] for row in selected}
+        if len(selected_quantities) != len(selected):
+            raise ValueError("Select each item once.")
+        payment = str(order.get("financial_status") or "").strip().casefold()
+        if payment not in {"paid", "pending", "unpaid"}:
+            raise ValueError("Ask an admin to confirm the COD for this payment status.")
+        if payment != "paid" and (
+            selected_quantities != {str(row["line_item_id"]): row["quantity"] for row in available}
+            or any(str(item.get("tracking_number") or "N/A") != "N/A" for item in items)
+        ):
+            raise ValueError("Ask an admin to allocate COD for a split shipment.")
+        total = parse_money(order.get("current_total_price", order.get("total_price")))
+        cod += 0 if payment == "paid" else total
+        parcel_value += total
+        order_selections.append({"order_id": resource_id, "items": selected})
+        if shipping_customer is None:
+            shipping_customer = order.get("customer_details") or {}
+    city = next((city for city in cities if str(city["id"]) == str(data.get("destination_city_id"))), None)
+    city = city or match_trax_city(shipping_customer.get("city"), cities)
     if not city:
-        raise ValueError("The order city could not be matched. Ask an admin to review the address.")
-    payment = str(order.get("financial_status") or "").strip().casefold()
-    if payment not in {"paid", "pending", "unpaid"}:
-        raise ValueError("Ask an admin to confirm the COD for this payment status.")
-    total = parse_money(order.get("current_total_price", order.get("total_price")))
+        raise ValueError("Choose a valid Trax destination city.")
     return {
-        "order_id": order["id"], "destination_city_id": city["id"],
+        "orders": order_selections, "order_id": order_selections[0]["order_id"],
+        "items": order_selections[0]["items"], "destination_city_id": city["id"],
         "service_type": data.get("service_type"), "weight": data.get("weight"),
-        "customer_name": customer.get("name"), "customer_phone": customer.get("phone"),
-        "customer_address": customer.get("address"), "cod_amount": 0 if payment == "paid" else total,
-        "parcel_value": total, "replacement_confirmed": data.get("replacement_confirmed") == "yes",
-        "items": [{"line_item_id": item["line_item_id"],
-                   "quantity": int(item.get("fulfillable_quantity", item.get("quantity")) or 0)} for item in unbooked],
+        "customer_name": data.get("customer_name") or shipping_customer.get("name"),
+        "customer_phone": data.get("customer_phone") or shipping_customer.get("phone"),
+        "customer_address": data.get("customer_address") or shipping_customer.get("address"),
+        "special_instruction": data.get("special_instruction"), "product_name": data.get("product_name"),
+        "cod_amount": cod, "parcel_value": parcel_value,
+        "replacement_confirmed": data.get("replacement_confirmed") in (True, "yes"),
     }
 
 
@@ -5548,12 +5704,13 @@ def employee_portal_report():
         return jsonify({"success": False, "error": "Select Azam Market or Engineer Town."}), 400
     tag_name = "Dispatched" if mode == "dispatch" else "Return Received"
     tagged_count = 0
+    queued_count = 0
     skipped_count = 0
     failed = []
     seen_order_keys = set()
     tagged_by_source = {}
     authorized_orders = {
-        (order.get("source"), str(order.get("shopify_id") or ""))
+        (order.get("source"), str(order.get("shopify_id") or "")): order
         for order in build_employee_portal_orders()
     } if not admin_portal_is_authenticated() else None
     for entry in scanned_orders:
@@ -5571,7 +5728,12 @@ def employee_portal_report():
             continue
         seen_order_keys.add(order_key)
         try:
-            if apply_employee_portal_order_tag(source, shopify_id, tag_name):
+            if mode == "return" and authorized_orders is not None:
+                if source not in {"shopify", "aabroo"}:
+                    raise ValueError("This source needs manual return processing.")
+                queue_employee_cancellation(authorized_orders[order_key], source, shopify_id, tag_name, warehouse_tag)
+                queued_count += 1
+            elif apply_employee_portal_order_tag(source, shopify_id, tag_name):
                 if not apply_employee_portal_order_tag(source, shopify_id, warehouse_tag, include_date=False):
                     raise RuntimeError(f"Could not apply warehouse tag: {warehouse_tag}")
                 tagged_count += 1
@@ -5585,6 +5747,7 @@ def employee_portal_report():
         {
             "success": not failed,
             "tagged_count": tagged_count,
+            "queued_count": queued_count,
             "skipped_count": skipped_count,
             "failed_count": len(failed),
             "failed": failed[:5],
@@ -5641,6 +5804,13 @@ def update_status():
             order.get("source") != "shopify" or (status == "Delivered in Lahore" and not is_lahore_city(order.get("customer_city")))
         ):
             return jsonify({"success": False, "error": "This order is not eligible for that request."}), 400
+    if status == "Cancelled by Employee" and not admin_portal_is_authenticated():
+        try:
+            message = queue_employee_cancellation(order, "shopify", order["shopify_id"], "Cancelled")
+        except Exception:
+            app.logger.exception("Could not queue order cancellation")
+            return jsonify({"success": False, "error": "Could not queue the request. Try again."}), 503
+        return jsonify({"success": True, "approval_required": True, "message": message})
     upsert_order_status(key, status)
     response_message = f"Status updated to {status} for {order_id} ({tracking_number})"
 
@@ -5657,7 +5827,18 @@ def update_status():
 
 @app.route("/employee_status/approve", methods=["POST"])
 def approve_employee_status():
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
+    if data.get("request_id"):
+        decision = data.get("decision", "approve")
+        if decision not in {"approve", "decline"}:
+            return jsonify({"success": False, "error": "Choose approve or decline."}), 400
+        try:
+            message = resolve_employee_action_request(str(data["request_id"]), decision, apply_employee_action)
+        except Exception as error:
+            return jsonify({"success": False, "error": str(error)}), 502
+        if message is None:
+            return jsonify({"success": False, "error": "This request is no longer pending or is being processed."}), 409
+        return jsonify({"success": True, "message": message})
     order_id = str(data.get("order_id") or "")
     shopify_id = str(data.get("shopify_id") or "").strip()
     tracking_number = str(data.get("tracking_number") or "N/A")
@@ -5677,7 +5858,11 @@ def approve_employee_status():
         return jsonify({"success": False, "error": "Shopify resource ID is missing."}), 404
     try:
         tag_name = "Delivered in Lahore" if requested_status == "Delivered in Lahore" else "Cancelled by Employee"
-        apply_shopify_order_tag(resource_id, tag_name, include_date=True)
+        if requested_status == "Cancelled by Employee":
+            cancel_order(resource_id)
+            remove_cancelled_dashboard_order(resource_id)
+        if not apply_shopify_order_tag(resource_id, tag_name, include_date=True):
+            raise RuntimeError("Could not save the order tag.")
         delete_order_status(key)
         return jsonify({"success": True, "message": f"Approved {requested_status} for {order_id}.", "warnings": []})
     except Exception as error:
