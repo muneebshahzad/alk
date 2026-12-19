@@ -920,6 +920,7 @@
           <input id="draftOriginal" type="text" maxlength="160" placeholder="#981…">
         </div>
         <button class="mini-btn" id="loadDraftOriginalBtn" type="button" onclick="loadDraftOriginal()">Find original order</button>
+        {% if not can_adjust_order %}<p class="inline-helper">Replacement orders go to Approvals in the admin portal.</p>{% endif %}
         <p class="inline-helper" id="draftOriginalStatus" role="status"></p>
         <div id="draftExchangeItems" class="exchange-items"></div>
         <button class="mini-btn" type="button" id="copyExchangeItemsBtn" onclick="copyExchangeItems()" hidden>Replace with the same products</button>
@@ -954,7 +955,6 @@
         <div class="field" id="draftDiscountField">
           <label for="draftDiscount">Discount (PKR)</label>
           <input id="draftDiscount" type="number" min="0" step="0.01" value="0">
-          {% if not can_adjust_order %}<div class="inline-helper">Discounted orders go to an admin for approval.</div>{% endif %}
         </div>
         <div class="field" id="draftChargesField" {% if not can_adjust_order %}hidden{% endif %}>
           <label for="draftDeliveryCharges" id="draftChargesLabel">Delivery charges (PKR)</label>
@@ -1547,7 +1547,7 @@
       pricing.textContent = replacement
         ? (hasExchange && items.length ? `Exchange credit ${formatMoney(discount / 100)} · Amount due ${formatMoney(due / 100)} · ${due === 0 ? 'Paid' : 'Unpaid'}` : 'Select the exchange items and replacement products to calculate the total.')
         : `Total ${formatMoney(Math.max(0, due) / 100)}`;
-      document.getElementById('submitDraftOrderBtn').textContent = !CAN_ADJUST_ORDER && (replacement || discount > 0)
+      document.getElementById('submitDraftOrderBtn').textContent = !CAN_ADJUST_ORDER && replacement
         ? 'Send for approval' : 'Create Shopify Order';
     }
 

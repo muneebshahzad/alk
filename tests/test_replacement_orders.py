@@ -92,14 +92,11 @@ def test_uses_discount_allocations_and_shipping_address_from_shopify():
     assert loaded["phone"] == "03001234567"
 
 
-@pytest.mark.parametrize("replacement", [False, True])
-def test_employee_submissions_with_adjustments_require_admin_approval(replacement):
+def test_employee_replacement_requires_admin_approval():
     client = main.app.test_client()
     with client.session_transaction() as session:
         session[main.EMPLOYEE_PORTAL_SESSION_KEY] = True
     payload = request_payload(["10"])
-    if not replacement:
-        payload.update(order_type="standard", discount_amount=100, payment_status="Unpaid")
     with patch.object(main, "load_original_order", return_value=ORIGINAL), patch.object(
         main, "get_active_shopify_products", return_value=CATALOG,
     ), patch.object(main, "create_employee_action_request", return_value="pending") as queue, patch.object(
@@ -114,8 +111,53 @@ def test_employee_submissions_with_adjustments_require_admin_approval(replacemen
     with patch.object(main, "create_portal_order_once", return_value={"order_name": "#1002"}) as create:
         assert main.apply_employee_action(approved_payload) == "#1002 created."
         submitted = create.call_args.args[0]
-        assert submitted["payment_status"] == ("Paid" if replacement else "Unpaid")
-        assert submitted["discount_amount"] == (1100 if replacement else 100)
+        assert submitted["payment_status"] == "Paid"
+        assert submitted["discount_amount"] == 1100
+
+
+def test_employee_standard_discounted_order_creates_directly_at_catalog_price():
+    client = main.app.test_client()
+    with client.session_transaction() as session:
+        session[main.EMPLOYEE_PORTAL_SESSION_KEY] = True
+    payload = request_payload(["10"])
+    payload.update(order_type="standard", discount_amount=100, payment_status="Unpaid")
+    with patch.object(main, "get_active_shopify_products", return_value=CATALOG), patch.object(
+        main, "create_employee_action_request",
+    ) as queue, patch.object(
+        main, "create_portal_order_once", return_value={"order_name": "#1002"},
+    ) as create:
+        response = client.post("/employee_portal/create-order", json=payload)
+
+    assert response.status_code == 200
+    assert response.json["order_name"] == "#1002"
+    queue.assert_not_called()
+    order = create.call_args.args[0]
+    assert order["discount_amount"] == 100
+    assert order["catalog_items"][0]["price"] == 1100
+    assert order["payment_status"] == "Unpaid"
+
+
+def test_admin_approvals_lists_an_existing_discount_request_and_blocks_employees():
+    client = main.app.test_client()
+    path = "/admin/employee-approvals?embedded=1"
+    with client.session_transaction() as session:
+        session[main.EMPLOYEE_PORTAL_SESSION_KEY] = True
+    assert client.get(path).status_code == 403
+    assert "approvals" not in {section["id"] for section in main.build_admin_mobile_sections(staff=True)}
+
+    with client.session_transaction() as session:
+        session[main.ADMIN_PORTAL_SESSION_KEY] = True
+    pending = {
+        "kind": "create_order", "order_id": "New order", "requested_status": "Discounted order",
+        "item_title": "Sample", "order_payload": request_payload(["10"]), "request_id": REQUEST_ID,
+    }
+    with patch.object(main, "build_employee_approval_items", return_value=[pending]) as load:
+        response = client.get(path)
+    assert response.status_code == 200
+    assert "Discounted order" in response.text
+    assert REQUEST_ID in response.text
+    assert 'data-decision="approve"' in response.text
+    load.assert_called_once_with(require_queue=True)
 
 
 def test_replacement_draft_applies_tag_and_confirms_shopify_total():

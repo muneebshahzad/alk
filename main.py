@@ -5065,7 +5065,7 @@ def build_pending_items_table_data():
     return all_orders, pending_items_sorted, summary
 
 
-def build_employee_approval_items():
+def build_employee_approval_items(*, require_queue=False):
     approvals = []
     statuses = load_order_statuses()
     approval_statuses = {"Delivered in Lahore", "Cancelled by Employee"}
@@ -5097,6 +5097,8 @@ def build_employee_approval_items():
     try:
         approvals.extend(load_employee_action_requests())
     except Exception:
+        if require_queue:
+            raise
         app.logger.warning("Could not load new employee approval requests", exc_info=True)
     return sorted(approvals, key=lambda item: parse_date_timestamp(item.get("date")), reverse=True)
 
@@ -5169,14 +5171,13 @@ def build_product_cost_rows(limit=250):
     return sorted(get_active_shopify_products(limit=limit), key=lambda row: str(row.get("title", "")).lower())
 
 
-def employee_catalog_order(payload, *, allow_discount=False):
+def employee_catalog_order(payload):
     if not isinstance(payload, dict):
         raise ValueError("Invalid order.")
     if (str(payload.get("payment_status") or "Unpaid").strip().casefold() != "unpaid"
             or order_money(payload.get("delivery_charges")) != 0
-            or (not allow_discount and order_money(payload.get("discount_amount")) != 0)
             or payload.get("custom_items")):
-        raise ValueError("An admin must approve payment, discounts, manual shipping and custom items.")
+        raise ValueError("Employees can create unpaid catalog orders. An admin must enter manual shipping, custom items or payment.")
     requested = payload.get("catalog_items") or []
     if not isinstance(requested, list) or not requested or len(requested) > 50:
         raise ValueError("Select between 1 and 50 catalog products.")
@@ -5203,6 +5204,7 @@ def build_admin_mobile_sections(staff=False):
         {"id": "scanner", "label": "Scanner", "icon": "scan", "src": "/employee_portal/scanner"},
         {"id": "load-sheets", "label": "Load Sheets", "icon": "orders", "src": "/employee_portal/load-sheets"},
         {"id": "employee-orders", "label": "Orders", "icon": "orders", "src": "/employee_portal/orders"},
+        {"id": "approvals", "label": "Approvals", "icon": "approvals", "src": "/admin/employee-approvals?embedded=1"},
         {"id": "pending", "label": "Pending", "icon": "pending", "src": "/pending?embedded=1"},
         {"id": "abandoned", "label": "Abandoned", "icon": "abandoned", "src": "/abandoned?embedded=1"},
         {"id": "bookings", "label": "Bookings", "icon": "orders", "src": "/bookings?embedded=1"},
@@ -5214,7 +5216,7 @@ def build_admin_mobile_sections(staff=False):
         {"id": "finance", "label": "Finance", "icon": "finance", "src": "/finance?embedded=1"},
         {"id": "product-costs", "label": "Product Costs", "icon": "cost", "src": "/product-costs?embedded=1"},
     ]
-    return [section for section in sections if not staff or section["id"] not in {"payments", "finance", "product-costs"}]
+    return [section for section in sections if not staff or section["id"] not in {"payments", "finance", "product-costs", "approvals"}]
 
 
 def split_customer_name(name):
@@ -5723,7 +5725,6 @@ def employee_portal_create_order():
             data[key] = value.strip()
         owner = admin_portal_is_authenticated()
         replacement = data.get("order_type") == "replacement"
-        discount = order_money(data.get("discount_amount"))
         if replacement:
             original_id = data.get("original_id")
             if not request_id or not isinstance(original_id, str) or not re.fullmatch(r"[0-9]{1,20}", original_id):
@@ -5731,25 +5732,21 @@ def employee_portal_create_order():
             original = load_original_order(f"gid://shopify/Order/{original_id}")
             data = price_replacement(data, original, get_active_shopify_products(include_costs=False))
         elif not owner:
-            data = employee_catalog_order(data, allow_discount=bool(request_id))
-        if not owner and (replacement or discount):
+            data = employee_catalog_order(data)
+        if not owner and replacement:
             if not data["customer_name"] or not data["phone"]:
                 raise ValueError("Customer name and phone number are required.")
             if data.get("payment_method") not in {"Cash on Delivery", "Bank Deposit"}:
                 raise ValueError("Choose Cash on Delivery or Bank Deposit.")
-            subtotal = sum(order_money(item["price"]) * item["quantity"] for item in data["catalog_items"])
-            if order_money(data["discount_amount"]) > subtotal:
-                raise ValueError("The discount cannot exceed the item subtotal.")
-            total = data["expected_total"] if replacement else float(subtotal - discount)
             items = ", ".join(f'{item["title"]} ×{item["quantity"]}' for item in data["catalog_items"])
-            details = f'Discount PKR {data["discount_amount"]:,.2f} · Total PKR {total:,.2f} · {data["payment_status"]}'
-            if replacement:
-                details = f'Exchange {data["exchange_summary"]} · Extra charges PKR {data["delivery_charges"]:,.2f} · {details}'
+            details = (f'Exchange {data["exchange_summary"]} · Extra charges PKR {data["delivery_charges"]:,.2f}'
+                       f' · Credit PKR {data["discount_amount"]:,.2f} · Total PKR {data["expected_total"]:,.2f}'
+                       f' · {data["payment_status"]}')
             status = create_employee_action_request(f"create-order:{request_id}", {
                 "kind": "create_order",
                 "order_payload": data,
-                "requested_status": "Replacement order" if replacement else "Discounted order",
-                "order_id": data.get("replacement_order", "New order").lstrip("#"),
+                "requested_status": "Replacement order",
+                "order_id": data["replacement_order"].lstrip("#"),
                 "item_title": items,
                 "customer_name": data["customer_name"],
                 "customer_city": data["city"],
@@ -5943,6 +5940,16 @@ def update_status():
             except Exception as error:
                 print(f"Could not apply Lahore tag: {error}")
     return jsonify({"message": response_message})
+
+
+@app.get("/admin/employee-approvals")
+def employee_approvals_page():
+    try:
+        approvals = build_employee_approval_items(require_queue=True)
+    except Exception:
+        app.logger.warning("Could not load employee approvals", exc_info=True)
+        return render_template("employee_approvals.html", approval_error=True, employee_approvals=[]), 503
+    return render_template("employee_approvals.html", employee_approvals=approvals)
 
 
 @app.route("/employee_status/approve", methods=["POST"])
@@ -6173,7 +6180,7 @@ def admin_portal():
         return render_template("admin_portal.html", view="login", next_url=next_url, login_error="Wrong password. Try again.", sections=sections, selected_section=selected, passkey_available=bool(load_admin_passkeys())), 401
     if not admin_portal_is_authenticated():
         return render_template("admin_portal.html", view="login", next_url=next_url, login_error="", sections=sections, selected_section=selected, passkey_available=bool(load_admin_passkeys()))
-    return render_template("admin_portal.html", view="portal", sections=sections, selected_section=selected, employee_approvals=build_employee_approval_items(), passkey_available=bool(load_admin_passkeys()))
+    return render_template("admin_portal.html", view="portal", sections=sections, selected_section=selected, passkey_available=bool(load_admin_passkeys()))
 
 
 @app.route("/admin_portal/passkeys/register/options", methods=["POST"])

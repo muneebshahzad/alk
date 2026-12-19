@@ -2,6 +2,7 @@
 {% block title %}Alkaramat – Order Tracking{% endblock %}
 
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='employee-approvals.css') }}">
 <style>
   *, *::before, *::after { box-sizing: border-box; }
 
@@ -86,18 +87,6 @@
   @media(max-width:600px){.advice-section{margin:10px}.advice-row{grid-template-columns:1fr;gap:9px}.advice-form{grid-template-columns:1fr}.advice-route{display:block}.advice-head{align-items:flex-start;flex-direction:column}.advice-review{text-align:left}.advice-product-name{max-width:calc(100vw - 130px)}.advice-submit{min-height:42px}}
 
   /* ── Employee approvals ── */
-  .approval-card { background: #fff7ec; border: 1px solid #f2d1a6; border-radius: 12px; overflow: hidden; }
-  .approval-list { display: flex; flex-direction: column; gap: 8px; }
-  .approval-item { display: grid; grid-template-columns: 56px 1fr auto; gap: 12px; align-items: center; padding: 12px 14px; border-top: 1px solid rgba(20,33,61,0.08); }
-  .approval-item:first-child { border-top: none; }
-  .approval-thumb { width: 56px; height: 56px; border-radius: 10px; overflow: hidden; background: #f2f4f8; display: flex; align-items: center; justify-content: center; }
-  .approval-thumb img { width: 100%; height: 100%; object-fit: cover; }
-  .approval-title { font-size: 13px; font-weight: 700; color: #2d2e36; margin-bottom: 4px; }
-  .approval-meta { font-size: 11px; color: #8a8b96; line-height: 1.45; }
-  .approval-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-  .approval-request { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 10px; font-weight: 700; white-space: nowrap; margin-bottom: 6px; }
-  .approval-request.deliver { background: #fff3cd; color: #8b5a00; }
-  .approval-request.cancel { background: #fde8e6; color: #b12727; }
 
   /* ── Shipper advice ── */
   .shipper-advice-card { background: #fff4eb; border: 1px solid #f2d1a6; border-radius: 12px; overflow: hidden; }
@@ -283,8 +272,6 @@
     .abandoned-link-card { grid-template-columns: 1fr; }
     .abandoned-card-stats { justify-content: stretch; }
     .abandoned-card-stat { flex: 1; text-align: left; }
-    .approval-item { grid-template-columns: 56px 1fr; }
-    .approval-actions { grid-column: 1 / -1; justify-content: stretch; }
     .shipper-advice-item { grid-template-columns: 56px 1fr; }
     .shipper-advice-actions { grid-column: 1 / -1; width:100%; }
     .shipper-advice-btns { justify-content:stretch; }
@@ -383,6 +370,16 @@
       </button>
     </div>
 
+    {% if not staff_view and employee_approvals %}
+    <div class="approval-heading">
+      <a href="{{ url_for('employee_approvals_page', embedded=1 if embedded_mode else None) }}">Employee Approvals</a>
+      <span class="section-count">{{ employee_approvals|length }}</span>
+    </div>
+    <div class="approval-dashboard-panel">
+      {% include 'employee_approvals_panel.html' %}
+    </div>
+    {% endif %}
+
     {% if shipper_advice_orders %}
     <section class="advice-section" aria-label="Shipper advice required">
       <div class="advice-head">
@@ -434,54 +431,6 @@
         {% endfor %}
       </div>
     </section>
-    {% endif %}
-
-    {% if not staff_view and employee_approvals %}
-    <div style="padding:10px 14px 0;display:flex;align-items:center;gap:8px;margin-bottom:8px;">
-      <div style="width:24px;height:24px;border-radius:6px;background:#f2b632;display:flex;align-items:center;justify-content:center;font-size:12px;">🛂</div>
-      <span style="font-size:13px;font-weight:700;color:#3a3b45;">Employee Approvals</span>
-      <span class="section-count" style="background:rgba(242,182,50,0.14);color:#8b5a00;">{{ employee_approvals|length }}</span>
-    </div>
-
-    <div style="padding:0 14px 12px;max-width:960px;">
-      <div class="approval-card">
-        <div class="approval-list">
-          {% for approval in employee_approvals %}
-          <div class="approval-item">
-            <div class="approval-thumb">
-              {% if approval.item_image and approval.item_image != 'None' %}<img src="{{ approval.item_image }}" alt="">{% else %}📦{% endif %}
-            </div>
-            <div>
-              <div class="approval-request {{ 'deliver' if approval.requested_status == 'Delivered in Lahore' else 'cancel' }}">
-                {{ approval.requested_status }}
-              </div>
-              <div class="approval-title">{% if approval.kind == 'create_order' and approval.order_id == 'New order' %}New order{% else %}#{{ approval.order_id }}{% endif %} • {{ approval.item_title }}</div>
-              <div class="approval-meta">
-                {{ approval.customer_name or 'No customer name' }}{% if approval.customer_city %} • {{ approval.customer_city }}{% endif %}
-                {% if approval.customer_phone %}<br>{{ approval.customer_phone }}{% endif %}
-                {% if approval.tracking_number and approval.tracking_number != 'N/A' %}<br>{{ approval.tracking_number }}{% endif %}
-                {% if approval.kind == 'create_order' %}<br>{{ approval.order_payload.address }} · {{ approval.order_payload.payment_method }}{% endif %}
-                {% if approval.requested_by %}<br>Requested by {{ approval.requested_by }}{% endif %}
-                {% if approval.warehouse %} · {{ approval.warehouse }}{% endif %}
-                {% if approval.remarks %}<br>{{ approval.remarks }}{% endif %}
-              </div>
-            </div>
-            <div class="approval-actions">
-              {% if approval.request_id %}
-              <button class="btn btn-danger" type="button" data-request="{{ approval.request_id }}" onclick="resolvePortalApproval(this, 'approve')">Approve</button>
-              <button class="btn btn-light" type="button" data-request="{{ approval.request_id }}" onclick="resolvePortalApproval(this, 'decline')">Decline</button>
-              {% else %}
-              <button
-                class="btn {% if approval.requested_status == 'Delivered in Lahore' %}btn-success{% else %}btn-danger{% endif %}"
-                onclick="approveEmployeeRequest('{{ approval.order_id }}', '{{ approval.shopify_id }}', '{{ approval.tracking_number }}', '{{ approval.requested_status }}')">
-                {% if approval.requested_status == 'Delivered in Lahore' %}Approve Delivery{% else %}Approve Cancel{% endif %}
-              </button>{% endif %}
-            </div>
-          </div>
-          {% endfor %}
-        </div>
-      </div>
-    </div>
     {% endif %}
 
     <!-- ── Shopify Section ── -->
@@ -1322,42 +1271,6 @@ async function markOrder(orderId, tag) {
   } catch (error) {
     showToast(error.message || 'Request failed');
   }
-}
-
-async function resolvePortalApproval(button, decision) {
-  if (decision === 'approve' && !window.confirm('Approve this request and apply it now?')) return;
-  button.disabled = true;
-  try {
-    const response = await fetch('/employee_status/approve', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({request_id: button.dataset.request, decision})
-    });
-    const result = await response.json();
-    if (!response.ok || !result.success) throw new Error(result.error || 'Could not resolve the request');
-    showToast(result.message);
-    setTimeout(() => location.reload(), 800);
-  } catch (error) {
-    showToast(error.message);
-    button.disabled = false;
-  }
-}
-
-function approveEmployeeRequest(orderId, shopifyId, trackingNumber, requestedStatus) {
-  fetch('/employee_status/approve', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ order_id: orderId, shopify_id: shopifyId, tracking_number: trackingNumber, requested_status: requestedStatus })
-  })
-  .then(r => r.json())
-  .then(d => {
-    if (d.success) {
-      showToast(d.message || 'Approval applied');
-      setTimeout(() => location.reload(), 900);
-      return;
-    }
-    showToast('Failed: ' + (d.error || 'Approval failed'));
-  })
-  .catch(() => showToast('Approval request failed'));
 }
 
 // ── Bulk selection ──
