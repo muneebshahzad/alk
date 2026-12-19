@@ -16,6 +16,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from flask import Flask, render_template, jsonify, request, flash, redirect, url_for, abort, session, send_from_directory, has_request_context
 from markupsafe import Markup
+from shopify_order_search import search_shopify_orders
 from portal_access import employee_accounts, enforce_portal_access, valid_employee_session, verify_employee_password
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlencode, urlparse
@@ -3959,6 +3960,19 @@ def enrich_shipper_advice_orders(advice_rows, shopify_orders):
             advice["shopify_order"] = None
         enriched.append(advice)
     return enriched
+
+
+@app.post("/api/orders/shopify-search")
+def shopify_order_lookup():
+    payload = request.get_json(silent=True)
+    term = payload.get("query") if isinstance(payload, dict) else None
+    if not isinstance(term, str) or not 3 <= len(term.strip()) <= 160:
+        return jsonify({"error": "Enter a search term between 3 and 160 characters."}), 400
+    try:
+        return jsonify({"orders": search_shopify_orders(term)})
+    except (requests.RequestException, RuntimeError, ValueError):
+        app.logger.warning("Live Shopify order lookup failed")
+        return jsonify({"error": "Shopify search is temporarily unavailable. Try again."}), 502
 
 
 @app.route("/")

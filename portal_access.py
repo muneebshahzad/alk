@@ -24,7 +24,7 @@ EMPLOYEE_ENDPOINTS = {
     "employee_passkey_registration_verify", "employee_portal_work", "employee_book_order",
     "employee_delivery_contact", "employee_shipper_advice", "scan_single_order",
     "create_scanned_load_sheet", "update_status", "trax_booking_label", "tracking_summary",
-    "employee_portal_scanner", "tracking_home", "pending_orders", "abandoned_orders",
+    "employee_portal_scanner", "tracking_home", "shopify_order_lookup", "pending_orders", "abandoned_orders",
     "mark_abandoned_viewed", "admin_notifications", "undelivered", "save_undelivered_contact",
     "apply_tag", "apply_bulk_tag", "post_shipper_advice", "book_orders", "bookings_page",
     "create_trax_bookings_api", "retry_trax_fulfillment", "mobile_orders", "employee_scan_lookup",

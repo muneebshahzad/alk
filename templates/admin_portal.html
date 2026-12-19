@@ -484,7 +484,6 @@
           </div>
           <div class="menu-actions">
             {% if not staff_shell %}<button class="text-btn" type="button" id="setupPasskeyBtn">{% if passkey_available %}Add Passkey{% else %}Enable Face ID{% endif %}</button>{% endif %}
-            <button class="text-btn" type="button" id="openCurrentToolBtn">Open Tool</button>
             <form method="post" action="{{ url_for('employee_portal_logout' if staff_shell else 'admin_portal_logout') }}" style="margin:0;flex:1;">
               <button class="primary-btn" type="submit" style="width:100%;">Logout</button>
             </form>
@@ -706,7 +705,6 @@
       const menuToggleBtn = document.getElementById('menuToggleBtn');
       const menuCloseBtn = document.getElementById('menuCloseBtn');
       const menuOverlay = document.getElementById('menuOverlay');
-      const openCurrentToolBtn = document.getElementById('openCurrentToolBtn');
       const notificationBtn = document.getElementById('notificationBtn');
       const notificationPanel = document.getElementById('notificationPanel');
       const notificationBadge = document.getElementById('notificationBadge');
@@ -807,13 +805,6 @@
         currentSectionId = section.id;
         toolFrame.src = section.src;
         updateActiveTab(section.id);
-        if (openCurrentToolBtn) {
-          openCurrentToolBtn.onclick = () => {
-            const standaloneUrl = new URL(section.src, window.location.origin);
-            standaloneUrl.searchParams.delete('embedded');
-            window.open(standaloneUrl.href, '_blank', 'noopener');
-          };
-        }
         if (persist) {
           localStorage.setItem(sectionStorageKey, section.id);
           history.replaceState(null, '', `${portalPath}?section=${encodeURIComponent(section.id)}`);

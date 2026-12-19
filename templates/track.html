@@ -289,6 +289,14 @@
     .shipper-advice-actions { grid-column: 1 / -1; width:100%; }
     .shipper-advice-btns { justify-content:stretch; }
   }
+  .shopify-search-results { margin: 12px 14px; padding: 14px; background: white; border: 1px solid #dce0ef; border-radius: 12px; }
+  .shopify-search-results h2 { margin: 0 0 8px; font-size: 14px; }
+  .shopify-search-results p { margin: 0; color: #656979; font-size: 13px; }
+  .shopify-search-results ul { padding: 0; margin: 0; list-style: none; }
+  .shopify-search-results li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 8px 0; font-size: 13px; }
+  .shopify-search-results li + li { border-top: 1px solid #eef0f6; }
+  .shopify-search-results li strong { color: #4e73df; }
+  .shopify-search-results li span { color: #656979; }
 </style>
 
 <div style="display:flex;flex-direction:column;height:100%;overflow:hidden;">
@@ -299,8 +307,8 @@
     <div style="flex:1"></div>
     <div class="search-box">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#858796" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-      <input id="orderSearch" placeholder="Search orders, customers, tracking…" style="width:220px;" oninput="filterOrders()"/>
-      <button id="searchClear" onclick="document.getElementById('orderSearch').value='';filterOrders()" style="display:none;border:none;background:none;cursor:pointer;color:#858796;font-size:15px;line-height:1;padding:0;">×</button>
+      <input id="orderSearch" type="search" autocomplete="off" maxlength="160" aria-label="Search orders" placeholder="Search orders, customers, tracking…" style="width:220px;" oninput="filterOrders()"/>
+      <button id="searchClear" type="button" aria-label="Clear search" onclick="document.getElementById('orderSearch').value='';filterOrders()" style="display:none;border:none;background:none;cursor:pointer;color:#858796;font-size:15px;line-height:1;padding:0;">×</button>
     </div>
     <span style="font-size:11px;color:#858796;">Last refreshed: <span id="lastRefreshTime"></span></span>
   </div>
@@ -362,6 +370,7 @@
 
   <!-- Scrollable body -->
   <div style="flex:1;overflow:auto;" id="mainScroll">
+    <section class="shopify-search-results" id="shopifySearchResults" aria-live="polite" aria-label="Shopify results" hidden></section>
 
     <!-- Filter pills + Refresh -->
     <div class="filter-strip">
@@ -503,7 +512,8 @@
       <div class="card" id="order-card-{{ order.id }}"
            data-status="{{ s }}"
            data-financial-status="{{ order.financial_status or 'Pending' }}"
-           data-search="{{ order.order_id }} {{ s }} {{ order.financial_status or 'Pending' }} {{ name }} {{ city }} {{ phone }} {{ addr }} {% for tag in order.tags %}{{ tag }} {% endfor %}{% for i in order.line_items %}{{ i.product_title }} {{ i.tracking_number }} {{ i.status }} {% endfor %}">
+           data-phone="{{ phone }}"
+           data-search="{{ order.id }} {{ order.order_id }} {{ s }} {{ order.financial_status or 'Pending' }} {{ name }} {{ city }} {{ phone }} {{ addr }} {% for tag in order.tags %}{{ tag }} {% endfor %}{% for i in order.line_items %}{{ i.product_title }} {{ i.tracking_number }} {{ i.status }} {% endfor %}">
 
         <!-- Header: checkbox | order# | date | status | amount -->
         <div class="card-head">
@@ -1123,13 +1133,14 @@ function renderStats() {
 let rtsCount = 0;
 
 function getVisibleOrders() {
-  const q = document.getElementById('orderSearch').value.toLowerCase();
+  const q = document.getElementById('orderSearch').value.trim().toLowerCase();
   const statusQueryBucket = getStatusQueryBucket(q);
   const effectiveFilter = statusQueryBucket || currentFilter;
   return ORDER_DATA.filter((order) => {
     const status = effectiveOrderStatus(order);
     const attention = orderNeedsAttention(order);
     const search = [
+      order.id || '',
       order.order_id || '',
       (order.customer_details || {}).name || '',
       (order.customer_details || {}).city || '',
@@ -1139,7 +1150,7 @@ function getVisibleOrders() {
       ...((order.line_items || []).map((item) => `${item.product_title || ''} ${item.tracking_number || ''} ${item.status || ''}`)),
     ].join(' ').toLowerCase();
     const matchFilter = effectiveFilter === 'All' || status === effectiveFilter || (effectiveFilter === 'Need Attention' && attention);
-    const matchSearch = !q || (statusQueryBucket ? (status === statusQueryBucket || (statusQueryBucket === 'Need Attention' && attention)) : search.includes(q));
+    const matchSearch = !q || (statusQueryBucket ? (status === statusQueryBucket || (statusQueryBucket === 'Need Attention' && attention)) : matchesOrderSearch(q, search, (order.customer_details || {}).phone));
     return matchFilter && matchSearch;
   });
 }
@@ -1148,7 +1159,7 @@ function updateBottomBar() {
   const btnR = document.getElementById('btnReturn');
   const bar  = document.getElementById('bottomBar');
   const visibleOrders = getVisibleOrders();
-  const q = document.getElementById('orderSearch').value.toLowerCase();
+  const q = document.getElementById('orderSearch').value.trim().toLowerCase();
   const statusQueryBucket = getStatusQueryBucket(q);
   const effectiveFilter = statusQueryBucket || currentFilter;
   rtsCount = visibleOrders.filter(o => effectiveOrderStatus(o) === 'RETURNED TO SHIPPER').length;
@@ -1174,9 +1185,91 @@ function filterOrders() {
   applyFilterSearch();
 }
 
-function applyFilterSearch() {
+function lookupPhone(value) {
+  const raw = String(value || '').normalize('NFKC').trim();
+  if (!/^\+?[0-9().\s-]+$/.test(raw)) return '';
+  const digits = raw.replace(/\D/g, '');
+  const local = digits.match(/^(?:00920?|920?|0)?(3[0-9]{9})$/);
+  if (local) return '+92' + local[1];
+  const international = raw.startsWith('+') ? digits : digits.startsWith('00') ? digits.slice(2) : '';
+  return international.length >= 8 && international.length <= 15 ? '+' + international : '';
+}
+
+function matchesOrderSearch(query, text, phone) {
+  const id = query.match(/^(?:gid:\/\/shopify\/order\/|https:\/\/admin\.shopify\.com\/store\/[\w-]+\/orders\/)([0-9]+)(?:[/?#].*)?$/);
+  const phoneQuery = lookupPhone(query);
+  return text.includes(id?.[1] || query.replace(/^#(?=\d)/, '')) || Boolean(phoneQuery && phoneQuery === lookupPhone(phone));
+}
+
+let liveSearchTimer;
+let liveSearchController;
+let liveSearchQuery = '';
+
+function scheduleShopifyLookup(query, immediate) {
+  if (query === liveSearchQuery && !immediate) return;
+  liveSearchQuery = query;
+  clearTimeout(liveSearchTimer);
+  liveSearchController?.abort();
+  const panel = document.getElementById('shopifySearchResults');
+  panel.hidden = !query;
+  panel.replaceChildren();
+  if (!query) return;
+
+  const heading = document.createElement('h2');
+  heading.textContent = 'Live Shopify results';
+  const message = document.createElement('p');
+  message.textContent = 'Searching Shopify…';
+  panel.append(heading, message);
+  liveSearchTimer = setTimeout(async () => {
+    const controller = new AbortController();
+    liveSearchController = controller;
+    try {
+      const response = await fetch({{ url_for('shopify_order_lookup')|tojson }}, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query }),
+        signal: controller.signal,
+      });
+      const data = await response.json();
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        message.textContent = response.status === 401 || response.status === 403
+          ? 'Your session has expired. Sign in to search Shopify.'
+          : data.error || 'Shopify search is temporarily unavailable. Try again.';
+        return;
+      }
+      if (!data.orders.length) {
+        message.textContent = 'No matching orders found in Shopify. Older orders may be outside this connection’s history.';
+        return;
+      }
+      message.textContent = 'Matches outside the current view. Up to 20 recent results.';
+      const results = document.createElement('ul');
+      for (const order of data.orders) {
+        const row = document.createElement('li');
+        const title = document.createElement('strong');
+        title.textContent = order.name;
+        const details = document.createElement('span');
+        details.textContent = [order.created_at.slice(0, 10), order.status, order.customer, order.phone, order.city]
+          .filter(Boolean).join(' · ');
+        row.append(title, details);
+        results.append(row);
+      }
+      panel.append(results);
+    } catch (error) {
+      if (!controller.signal.aborted) message.textContent = 'Shopify search is temporarily unavailable. Try again.';
+    }
+  }, immediate ? 0 : 450);
+}
+
+document.getElementById('orderSearch').addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  applyFilterSearch(true);
+});
+
+function applyFilterSearch(immediate = false) {
   currentFilter = document.querySelector('.fpill.active')?.dataset.filter || 'All';
-  const q = document.getElementById('orderSearch').value.toLowerCase();
+  const q = document.getElementById('orderSearch').value.trim().toLowerCase();
   const statusQueryBucket = getStatusQueryBucket(q);
   const effectiveFilter = statusQueryBucket || currentFilter;
   let visible = 0;
@@ -1186,12 +1279,14 @@ function applyFilterSearch() {
     const attention = order ? orderNeedsAttention(order) : status === 'Need Attention';
     const search = `${card.dataset.search || ''}`.toLowerCase();
     const matchFilter = effectiveFilter === 'All' || status === effectiveFilter || (effectiveFilter === 'Need Attention' && attention);
-    const matchSearch = !q || (statusQueryBucket ? (status === statusQueryBucket || (statusQueryBucket === 'Need Attention' && attention)) : search.includes(q));
+    const matchSearch = !q || (statusQueryBucket ? (status === statusQueryBucket || (statusQueryBucket === 'Need Attention' && attention)) : matchesOrderSearch(q, search, card.dataset.phone));
     const show = matchFilter && matchSearch;
     card.style.display = show ? '' : 'none';
     if (show) visible++;
   });
   document.getElementById('shopifyCount').textContent = visible;
+  const term = document.getElementById('orderSearch').value.trim();
+  scheduleShopifyLookup(!visible && !statusQueryBucket && term.length >= 3 ? term : '', immediate);
   updateBottomBar();
   updateSelectViewButton();
 }
