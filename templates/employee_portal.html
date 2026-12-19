@@ -542,12 +542,13 @@
         </div>
         <div class="eyebrow">Alkaramat Employee Portal</div>
         <h1 class="login-title">Sign in.</h1>
-        <p class="subcopy">Use the employee password to open the scanner, dispatch queue, return queue, and mobile orders view.</p>
+        <p class="subcopy">Sign in to your staff workspace.</p>
         <form class="login-form password-fallback" method="post" action="/employee_portal">
           <input type="hidden" name="next" value="{{ next_url or '/employee_portal' }}">
           {% if login_error %}
             <div class="login-error">{{ login_error }}</div>
           {% endif %}
+          {% if named_accounts %}<label class="login-field-wrap"><input class="login-field" name="username" placeholder="Username" aria-label="Username" autocomplete="username" required></label>{% endif %}
           <label class="login-field-wrap">
             <input class="login-field" type="password" name="password" placeholder="Employee password" autocomplete="current-password" autofocus>
           </label>
@@ -570,7 +571,7 @@
         <div class="toolbar-row">
           <button class="utility-btn" type="button" id="installBtn" hidden>Install App</button>
           <button class="utility-btn" type="button" id="notifyBtn">Enable Notifications</button>
-          <button class="utility-btn" type="button" id="employeePasskeySetupBtn">{% if passkey_available %}Add Passkey{% else %}Enable Fingerprint{% endif %}</button>
+          {% if not named_accounts %}<button class="utility-btn" type="button" id="employeePasskeySetupBtn">{% if passkey_available %}Add Passkey{% else %}Enable Fingerprint{% endif %}</button>{% endif %}
           <span class="status-pill" id="notifyStatus"><span class="dot"></span><span>Notifications off</span></span>
           <form method="post" action="/employee_portal/logout" style="margin:0 0 0 auto;">
             <button class="utility-btn" type="submit">Log Out</button>
@@ -591,7 +592,7 @@
               <span class="label">Return</span>
             </button>
           </div>
-          <button class="text-btn" onclick="window.location.href='/employee_portal/orders'">Orders List</button>
+          <a class="text-btn" href="{{ url_for('employee_portal_work') }}">Staff workspace</a>
         </div>
       </section>
       <nav class="employee-bottom-nav" aria-label="Employee navigation" style="grid-template-columns:repeat(4,1fr);">

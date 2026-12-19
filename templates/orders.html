@@ -725,6 +725,7 @@
       <div class="hero-toolbar">
         {% if employee_portal_mode %}
           <button class="utility-btn hero-icon-btn" type="button" onclick="window.location.href='/employee_portal'" title="Back to Scanner" aria-label="Back to Scanner">←</button>
+          <a class="utility-btn" href="{{ url_for('employee_portal_work') }}">Staff workspace</a>
           <button class="utility-btn hero-icon-btn" type="button" id="addOrderBtn" title="Add Order" aria-label="Add Order">＋</button>
           <button class="utility-btn hero-icon-btn" type="button" id="installBtn" hidden title="Install App" aria-label="Install App">＋</button>
           <button class="utility-btn hero-icon-btn" type="button" id="notifyBtn" title="Enable Notifications" aria-label="Enable Notifications">🔔</button>
@@ -811,7 +812,7 @@
                         {% endif %}
                       </span>
                       {% if is_lahore_waiting %}
-                        <span class="mini-badge awaiting">Shopify tag applied: Delivered in Lahore</span>
+                        <span class="mini-badge awaiting">Waiting for admin approval</span>
                       {% endif %}
                     {% endif %}
                   </div>
@@ -831,7 +832,7 @@
                 {% if is_waiting_approval %}
                   <div class="item-overlay">
                     {% if is_lahore_waiting %}
-                      Marked Delivered in Lahore, waiting approval. Shopify tag applied: Delivered in Lahore.
+                      Delivered in Lahore requested. Waiting for admin approval.
                     {% else %}
                       Cancelled by Employee, waiting approval.
                     {% endif %}
@@ -917,17 +918,17 @@
       <button class="mini-btn" type="button" onclick="addCatalogLine()">Add product</button>
 
       <div class="line-list" id="customLineList" style="margin-top:14px;"></div>
-      <button class="mini-btn" type="button" onclick="addCustomLine()">Add custom item</button>
+      {% if can_adjust_order %}<button class="mini-btn" type="button" onclick="addCustomLine()">Add custom item</button>{% endif %}
 
       <div class="form-grid" style="margin-top:16px;">
-        <div class="field">
+{% if can_adjust_order %}        <div class="field">
           <label for="draftDiscount">Discount Amount</label>
           <input id="draftDiscount" type="number" min="0" step="0.01" value="0">
-        </div>
-        <div class="field">
+        </div>{% else %}<input type="hidden" id="draftDiscount" value="0">{% endif %}
+{% if can_adjust_order %}        <div class="field">
           <label for="draftDeliveryCharges">Delivery Charges</label>
           <input id="draftDeliveryCharges" type="number" min="0" step="0.01" value="0">
-        </div>
+        </div>{% else %}<input type="hidden" id="draftDeliveryCharges" value="0">{% endif %}
         <div class="field">
           <label for="draftPaymentMethod">Payment Method</label>
           <select id="draftPaymentMethod">
@@ -939,7 +940,7 @@
           <label for="draftPaymentStatus">Payment Status</label>
           <select id="draftPaymentStatus">
             <option value="Unpaid" selected>Unpaid</option>
-            <option value="Paid">Paid</option>
+            {% if can_adjust_order %}<option value="Paid">Paid</option>{% endif %}
           </select>
           <div class="inline-helper">Unpaid orders always remain unpaid in Shopify.</div>
         </div>
@@ -1034,12 +1035,18 @@
       };
     }
 
+    function escapeInvoiceText(value) {
+      const element = document.createElement('span');
+      element.textContent = value ?? '';
+      return element.innerHTML.replace(/"/g, '&quot;');
+    }
+
     function renderInvoiceData(invoice) {
       const customerLines = [];
-      customerLines.push(`<strong>${invoice.customer_name || 'Customer not set'}</strong>`);
-      if (invoice.customer_phone) customerLines.push(invoice.customer_phone);
-      if (invoice.customer_address) customerLines.push(invoice.customer_address);
-      if (invoice.customer_city) customerLines.push(invoice.customer_city);
+      customerLines.push(`<strong>${escapeInvoiceText(invoice.customer_name || 'Customer not set')}</strong>`);
+      if (invoice.customer_phone) customerLines.push(escapeInvoiceText(invoice.customer_phone));
+      if (invoice.customer_address) customerLines.push(escapeInvoiceText(invoice.customer_address));
+      if (invoice.customer_city) customerLines.push(escapeInvoiceText(invoice.customer_city));
 
       document.getElementById('invoiceOrderTitle').textContent = invoice.order_id || 'Order';
       document.getElementById('invoiceCustomerBlock').innerHTML = customerLines.join('<br>');
@@ -1050,10 +1057,10 @@
         const unitPrice = Number(item.unit_price || 0);
         return `
           <div class="invoice-item">
-            <img src="${item.image || ''}" alt="">
+            <img src="${escapeInvoiceText(item.image || '')}" alt="">
             <div>
-              <div class="invoice-item-title">${item.title || 'Item'}</div>
-              <div class="invoice-item-sub">Qty ${qty}${item.tracking_number && item.tracking_number !== 'N/A' ? ` • ${item.tracking_number}` : ''}</div>
+              <div class="invoice-item-title">${escapeInvoiceText(item.title || 'Item')}</div>
+              <div class="invoice-item-sub">Qty ${qty}${item.tracking_number && item.tracking_number !== 'N/A' ? ` • ${escapeInvoiceText(item.tracking_number)}` : ''}</div>
               ${unitPrice ? `<div class="invoice-item-sub">${formatMoney(unitPrice)} each</div>` : ''}
             </div>
             <div class="invoice-item-price">${lineTotal ? formatMoney(lineTotal) : ''}</div>
@@ -1192,7 +1199,7 @@
           </div>
           <div class="field">
             <label>Price</label>
-            <input class="catalog-price-input" type="number" min="0" step="0.01" value="${prefill?.price || 0}">
+            <input class="catalog-price-input" {% if not can_adjust_order %}readonly{% endif %} type="number" min="0" step="0.01" value="${prefill?.price || 0}">
           </div>
           <div class="field">
             <label>Quantity</label>
@@ -1601,14 +1608,14 @@
         if (status === 'Delivered in Lahore') {
           statusRow.innerHTML = `
             <span class="mini-badge awaiting">Marked Delivered in Lahore</span>
-            <span class="mini-badge awaiting">Shopify tag applied: Delivered in Lahore</span>
+            <span class="mini-badge awaiting">Waiting for admin approval</span>
           `;
           if (!overlay) {
             overlay = document.createElement('div');
             overlay.className = 'item-overlay';
             itemElement.appendChild(overlay);
           }
-          overlay.textContent = 'Marked Delivered in Lahore, waiting approval. Shopify tag applied: Delivered in Lahore.';
+          overlay.textContent = 'Delivered in Lahore requested. Waiting for admin approval.';
         } else {
           statusRow.innerHTML = `
             <span class="mini-badge awaiting">Cancelled by Employee</span>

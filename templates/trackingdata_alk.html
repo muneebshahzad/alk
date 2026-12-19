@@ -77,7 +77,7 @@
                 <div class="card-body">
                     <p><strong>Booking Date:</strong> {{ data[0].TransactionDate }}</p>
                     <p><strong>Current Status:</strong> {{ data[-1].ProcessDescForPortal }}</p>
-                    <p><strong>Customer:</strong> {{ data[0].ConsigneeName}} - {{data[0].ConsigneeCity }}</p>
+                    {% if show_customer %}<p><strong>Customer:</strong> {{ data[0].ConsigneeName}} - {{data[0].ConsigneeCity }}</p>{% endif %}
                 </div>
             </div>
 

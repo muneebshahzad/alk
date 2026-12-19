@@ -5,6 +5,13 @@ import unittest
 import main
 
 
+def admin_client():
+    client = main.app.test_client()
+    with client.session_transaction() as browser:
+        browser[main.ADMIN_PORTAL_SESSION_KEY] = True
+    return client
+
+
 def order(order_id, status, items=None, tags=None):
     return {
         "id": int(order_id), "order_id": str(order_id), "created_at": "2026-11-01",
@@ -84,7 +91,7 @@ class DeliveryFollowupTests(unittest.TestCase):
             {"product_title": "Shawl B", "image_src": "/b.jpg", "status": "Return To Sender", "tracking_number": "222", "quantity": 2},
         ])]
         with patch.object(main, "load_delivery_followup_contacts", return_value={}):
-            html = main.app.test_client().get("/undelivered").get_data(as_text=True)
+            html = admin_client().get("/undelivered").get_data(as_text=True)
         self.assertIn("Shawl A", html)
         self.assertIn("Shawl B", html)
         self.assertIn("/a.jpg", html)
@@ -104,7 +111,7 @@ class DeliveryFollowupTests(unittest.TestCase):
                  patch.object(main, "cancel_order") as cancel, \
                  patch.object(main, "apply_shopify_order_tag", return_value=True) as add_tag:
                 main.order_details = [order(88, "Return To Sender"), order(99, "Booked")]
-                response = main.app.test_client().post("/apply_tag", json={"order_id": 88, "tag": tag})
+                response = admin_client().post("/apply_tag", json={"order_id": 88, "tag": tag})
                 self.assertEqual(response.status_code, 200)
                 self.assertTrue(response.json["remove_from_list"])
                 cancel.assert_called_once_with(88)
@@ -136,7 +143,7 @@ class DeliveryFollowupTests(unittest.TestCase):
 
     def test_contact_endpoint_validates_and_saves(self):
         with patch.object(main, "add_delivery_followup_contact", return_value={"id": 1, "outcome": "Call - No Response", "remarks": "Try later", "created_at": "now"}):
-            response = main.app.test_client().post("/undelivered/contact", json={"order_id": "1", "outcome": "Call - No Response", "remarks": "Try later"})
+            response = admin_client().post("/undelivered/contact", json={"order_id": "1", "outcome": "Call - No Response", "remarks": "Try later"})
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.get_json()["success"])
 
@@ -155,7 +162,7 @@ class DeliveryFollowupTests(unittest.TestCase):
              patch.object(main, "get_abandoned_summary_safe", return_value={}), \
              patch.object(main, "get_delivery_followup_summary", return_value={"needs_attention": 4, "needs_contact": 3}), \
              patch.object(main, "render_template", side_effect=lambda template, **context: captured.update(context) or "ok"):
-            response = main.app.test_client().get("/")
+            response = admin_client().get("/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(captured["delivery_followup_summary"], {"needs_attention": 4, "needs_contact": 3})
 

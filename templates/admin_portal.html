@@ -358,6 +358,7 @@
   <div class="shell">
     {% if view == 'login' %}
       <form class="login-card card" method="post" id="passwordLoginForm">
+        {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
         <a class="brand-lockup" href="#">
           <img class="brand-icon" src="/static/alkaramat-logo-v2.png" alt="Alkaramat">
         </a>
@@ -541,7 +542,7 @@
         const credential = await navigator.credentials.get({publicKey:prepareRequestOptions(options)});
         const result = await responseJson(await fetch('/admin_portal/passkeys/login/verify', {
           method:'POST', headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({credential:publicKeyCredentialToJSON(credential)})
+          body:JSON.stringify({credential:publicKeyCredentialToJSON(credential),next:{{ next_url|default('')|tojson }}})
         }));
         window.location.assign(result.redirect || '/admin_portal');
       } finally { button.disabled = false; }
@@ -704,7 +705,7 @@
           }));
           await showDeviceNotifications(result);
         } catch (error) {
-          notificationContent.innerHTML = `<div class="notification-empty">${error.message}</div>`;
+          notificationContent.innerHTML = `<div class="notification-empty">${escapeHtml(error.message)}</div>`;
         }
       }
 

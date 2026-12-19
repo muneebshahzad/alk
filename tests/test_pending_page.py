@@ -4,11 +4,18 @@ from unittest.mock import patch
 import main
 
 
+def admin_client():
+    client = main.app.test_client()
+    with client.session_transaction() as browser:
+        browser[main.ADMIN_PORTAL_SESSION_KEY] = True
+    return client
+
+
 class PendingPageTests(unittest.TestCase):
     def test_slow_refresh_does_not_block_pending_orders_page(self):
         state = {"snapshot": None, "running": False, "failed": False, "retry_at": 0.0}
         snapshot = ([], [], {"total_items_cost": 0, "paid_pending_value": 0, "unpaid_pending_value": 0})
-        client = main.app.test_client()
+        client = admin_client()
 
         with patch.object(main, "pending_refresh_state", state), patch.object(
             main, "tracking_refresh_state", {"running": False, "updated_at": 1}

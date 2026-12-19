@@ -57,6 +57,54 @@
   .status.paid { background:#e8f7ef;color:#168252; }.status.unpaid { background:#fff0ed;color:#b64036; }.status.pending { background:#fff6df;color:#916713; }
   .pay-error { background:#fff1f0; color:#a83a34; border:1px solid #f5c7c3; padding:13px 15px; border-radius:10px; margin-bottom:16px; }
   .empty { text-align:center; padding:30px; color:#9098a9; }
+  .pay-wrap { max-width:1380px; padding:clamp(14px,2.4vw,32px); }
+  .pay-head { align-items:center; margin-bottom:18px; }
+  .pay-head h1 { font-size:clamp(24px,3vw,34px); letter-spacing:-.035em; color:#152541; }
+  .pay-head p, .pay-note, .muted { color:#53647c; }
+  .pay-note { font-size:12px; line-height:1.4; }
+  .pay-chip { background:#edf2f8; color:#425572; }
+  .pay-tabs { gap:3px; padding:4px; background:#e9eef5; border-radius:11px; margin-bottom:20px; width:fit-content; max-width:100%; }
+  .pay-tabs a { border-color:transparent; background:transparent; color:#465772; font-weight:700; text-decoration:none; white-space:nowrap; }
+  .pay-tabs a[aria-current="page"] { color:#173970; border-color:#d7e2f2; background:white; box-shadow:0 1px 4px #1c335112; }
+  .pay-tabs a:hover { color:#173970; background:#ffffffc9; }
+  .pay-count { display:inline-block; margin-left:3px; }
+  .pay-card { box-shadow:none; border-color:#dce5ef; }
+  .pay-card.primary { background:#eef8f4; border-color:#cae6db; }
+  .pay-label { color:#526480; font-size:12px; text-transform:none; letter-spacing:0; }
+  .pay-value { font-variant-numeric:tabular-nums; letter-spacing:-.035em; }
+  .pay-panel { border-color:#dce5ef; box-shadow:none; }
+  .pay-panel-head { gap:10px; padding:15px 17px; }
+  .pay-panel-head h2 { color:#182a47; font-size:16px; }
+  .overview-panels { display:grid; grid-template-columns:1.2fr 1fr; gap:14px; align-items:start; min-width:0; }
+  .pay-list dl > div { padding:10px 0; }
+  .pay-list details { margin-top:14px; }
+  .pay-list summary { color:#274d86; }
+  .pay-button, .ledger-controls button { display:inline-block; border:1px solid #cad8ed; background:#f5f8ff; color:#224e91; border-radius:8px; padding:8px 12px; font:inherit; font-weight:700; cursor:pointer; text-decoration:none; }
+  .pay-button:hover, .ledger-controls button:hover { background:#e9f0ff; }
+  .active-charge { margin:0 16px 10px; color:#425572; }
+  .active-charge a { margin-left:8px; }
+  .cost-summary { background:#173254; color:white; border-radius:16px; padding:clamp(16px,3vw,26px); margin-bottom:16px; }
+  .cost-heading h2 { margin:0; font-size:22px; letter-spacing:-.025em; }
+  .cost-heading p, .cost-base { color:#d6e3f5; margin:6px 0 0; font-size:13px; }
+  .cost-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:17px 0 12px; }
+  .cost-metrics div { display:grid; gap:5px; padding:12px 13px; background:#ffffff12; border:1px solid #ffffff25; border-radius:10px; }
+  .cost-metrics span, .cost-metrics small { color:#dceafa; font-size:12px; }
+  .cost-metrics strong { font-size:clamp(16px,2vw,24px); font-variant-numeric:tabular-nums; }
+  .cost-base strong { color:#fff; margin-left:5px; }
+  .cost-table-wrap { max-height:none; }
+  .cost-table { min-width:560px; }
+  .cost-type-head, .cost-filter { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+  .cost-filter { font-size:13px; color:#425572; }
+  .cost-filter select { color:#173254; max-width:100%; padding:7px; border:1px solid #cad8ed; border-radius:7px; background:#fff; }
+  .cost-types { padding:0 17px; }
+  .cost-type { display:grid; grid-template-columns:minmax(120px,1fr) minmax(0,1.5fr) auto; gap:12px; padding:12px 0; align-items:center; border-bottom:1px solid #edf1f6; }
+  .cost-type-info, .cost-type-value { display:grid; gap:3px; }
+  .cost-type-value { text-align:right; }
+  .cost-type small, .cost-type a { color:#53647c; font-size:12px; }
+  .cost-type a { color:#265a9a; }
+  .cost-type progress { display:block; width:100%; height:10px; accent-color:#466eab; }
+  .cost-explainer { padding:3px 17px 0; color:#53647c; font-size:12px; }
+  @media(max-width:800px){.overview-panels{grid-template-columns:1fr;gap:0}}
   @media(max-width:1000px){.pay-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
   @media(max-width:600px){
     .pay-wrap{padding:12px;overflow-y:auto}
@@ -72,11 +120,19 @@
     .pay-table td[data-label="Status"],.pay-table td[data-label="Tracking"]{grid-column:1/-1}
     .allocation-summary table { display:block; overflow-x:auto; white-space:nowrap; }
     .allocation-review { text-align:left; }
+    .pay-tabs { width:100%; }
+    .pay-tabs a { flex:1 0 auto; text-align:center; font-size:12px; }
+    .cost-metrics { grid-template-columns:1fr; }
+    .cost-type { grid-template-columns:minmax(0,1fr) auto; }
+    .cost-type progress { grid-row:2; grid-column:1/-1; }
+    .cost-table td { display:grid; }
+    .cost-table td[data-label="Status"] { grid-column:1/-1; text-align:left; }
+    .cost-filter label { width:100%; }
   }
 </style>
 <div class="pay-wrap">
   <div class="pay-head">
-    <div><h1>DigiDokaan Payments</h1><p>Live COD balances, deductions and order-level settlement ledger.</p></div>
+    <div><h1>DigiDokaan Payments</h1><p>COD received, amounts owed and courier costs.</p></div>
     <span class="pay-chip">{% if payment_dashboard and payment_dashboard.refreshed_at %}Last successful refresh · {{ payment_dashboard.refreshed_at }}{% else %}Settlement data every 6 hours · reconciled with live tracking{% endif %}</span>
   </div>
   {% if payments_error %}
@@ -98,7 +154,9 @@
   {%- endmacro %}
   <nav class="pay-tabs" aria-label="Payments views">
     <a href="{{ url_for('payments_page', embedded=request.args.get('embedded')) }}"{% if payment_view == 'overview' %} aria-current="page"{% endif %}>Overview</a>
-    <a href="{{ url_for('payments_page', view='review', embedded=request.args.get('embedded')) }}"{% if payment_view == 'review' %} aria-current="page"{% endif %}>Needs action · {{ allocation_review|length }}</a>
+    {% for view, label in [('costs', 'Cost breakdown'), ('cheques', 'Cheques'), ('shipments', 'Shipments'), ('review', 'Needs action')] %}
+    <a href="{{ url_for('payments_page', view=view, embedded=request.args.get('embedded')) }}"{% if payment_view == view %} aria-current="page"{% endif %}>{{ label }}{% if view == 'review' and allocation_review %}<span class="pay-count">{{ allocation_review|length }}</span>{% endif %}</a>
+    {% endfor %}
   </nav>
   {% if payment_view == 'review' %}
   <section class="pay-panel">
@@ -122,7 +180,9 @@
     </table></div>
     {% elif payment_dashboard.allocation_totals %}<div class="empty">No unmatched allocations in this snapshot.</div>{% endif %}
   </section>
-  {% else %}
+  {% elif payment_view == 'costs' %}
+  {% include "payment_costs.html" %}
+  {% elif payment_view == 'overview' %}
   <div class="pay-grid">
     <div class="pay-card primary"><div class="pay-label">Received</div><div class="pay-value green">{{ pkr(overview.received) }}</div><div class="pay-note">{{ overview.paid_cheques }} paid cheques with reported amounts</div>{% if overview.receipt_gap is not none %}<div class="pay-note">Shipment estimate less cheque receipts · <strong>{{ pkr(overview.receipt_gap) }}</strong></div>{% endif %}</div>
     <div class="pay-card"><div class="pay-label">Owed to you · estimated</div><div class="pay-value">{{ pkr(overview.owed_net) }}</div><div class="pay-note">{{ overview.owed_count }} delivered shipments with COD and no confirmed paid cheque</div><div class="pay-note">Before recorded charges · {{ pkr(overview.owed_gross) }}</div></div>
@@ -130,15 +190,16 @@
     <div class="pay-card"><div class="pay-label">Return rate</div><div class="pay-value">{% if overview.return_rate is not none %}{{ '%.1f'|format(overview.return_rate) }}%{% else %}Unavailable{% endif %}</div><div class="pay-note">{{ overview.return_count }} of {{ overview.completed }} completed COD shipments</div></div>
   </div>
 
+  <div class="overview-panels">
   <section class="pay-panel">
-    <div class="pay-panel-head"><h2>COD breakdown</h2></div>
+    <div class="pay-panel-head"><h2>COD breakdown</h2><a class="pay-button" href="{{ url_for('payments_page', view='costs', embedded=request.args.get('embedded')) }}">View costs</a></div>
     <div class="pay-list">
       <dl>
         <div><dt>Gross COD</dt><dd>{{ pkr(overview.gross_cod) }}</dd></div>
         <div><dt>Returned COD</dt><dd>{{ pkr(overview.returned_cod) }}</dd></div>
         <div><dt>In transit, returning or status needs review</dt><dd>{{ pkr(overview.other_cod) }}</dd></div>
         <div><dt>Delivered COD</dt><dd>{{ pkr(overview.delivered_cod) }}</dd></div>
-        <div><dt>Recorded deductions · {% if overview.deduction_rate is not none %}{{ '%.2f'|format(overview.deduction_rate) }}% of delivered COD{% else %}rate unavailable{% endif %}</dt><dd>{{ pkr(overview.deductions) }}</dd></div>
+        <div><dt>All recorded deductions</dt><dd>{{ pkr(overview.deductions) }}</dd></div>
         <div><dt>Actual paid cheque amounts</dt><dd>{{ pkr(overview.received) }}</dd></div>
       </dl>
       <p class="pay-note">Paid cheques and shipment totals can cover different orders or dates. Recorded deductions include return charges.</p>
@@ -162,10 +223,12 @@
     </div>
   </section>
 
+  </div>
+
   <section class="pay-panel" data-pay-panel="claim-review">
     <div class="pay-panel-head">
       <h2>Unsettled dispatched COD</h2>
-      <div class="pay-panel-actions"><span class="pay-count">{{ shipment_review.overdue|length }} for 30-day review</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-claim-review-body" title="Fold section"><span class="pay-chevron">⌄</span></button></div>
+      <div class="pay-panel-actions"><span class="pay-count">{{ shipment_review.overdue|length }} for 30-day review</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-claim-review-body" title="Fold section" aria-label="Toggle section"><span class="pay-chevron">⌄</span></button></div>
     </div>
     <div class="pay-panel-body" id="payment-claim-review-body">
       <div style="padding:12px 17px">
@@ -190,8 +253,9 @@
     </div>
   </section>
 
+  {% elif payment_view == 'cheques' %}
   <section class="pay-panel" data-pay-panel="cheques">
-    <div class="pay-panel-head"><h2>Cheques and settlements</h2><div class="pay-panel-actions"><span class="pay-count">{{ payment_dashboard.cheques|length }} records</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-cheques-body" title="Fold section"><span class="pay-chevron">⌄</span></button></div></div>
+    <div class="pay-panel-head"><h2>Cheques and settlements</h2><div class="pay-panel-actions"><span class="pay-count">{{ payment_dashboard.cheques|length }} records</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-cheques-body" title="Fold section" aria-label="Toggle section"><span class="pay-chevron">⌄</span></button></div></div>
     <div class="pay-panel-body" id="payment-cheques-body">
     {% if payment_dashboard.allocation_totals %}
     <div class="allocation-summary">
@@ -232,30 +296,34 @@
     </div>
   </section>
 
+  {% elif payment_view == 'shipments' %}
   <section class="pay-panel" data-pay-panel="shipments" id="shipment-ledger">
-    <div class="pay-panel-head"><h2>Shipment payment ledger</h2><div class="pay-panel-actions"><span class="pay-count">{{ ledger_page.total }} matching shipments</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-shipments-body" title="Fold section"><span class="pay-chevron">⌄</span></button></div></div>
+    <div class="pay-panel-head"><h2>Shipment payment ledger</h2><div class="pay-panel-actions"><span class="pay-count">{{ ledger_page.total }} matching shipments</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-shipments-body" title="Fold section" aria-label="Toggle section"><span class="pay-chevron">⌄</span></button></div></div>
     <div class="pay-panel-body" id="payment-shipments-body">
-    <form class="ledger-controls" method="get" action="{{ url_for('payments_page') }}#shipment-ledger">
+    <form class="ledger-controls" method="get" action="{{ url_for('payments_page', _anchor='shipment-ledger') }}">
+      <input type="hidden" name="view" value="shipments">
+      {% if ledger_page.charge %}<input type="hidden" name="charge" value="{{ ledger_page.charge }}">{% endif %}
       {% if request.args.get('embedded') %}<input type="hidden" name="embedded" value="{{ request.args.get('embedded') }}">{% endif %}
       <input name="q" maxlength="100" value="{{ ledger_page.query }}" aria-label="Search shipment ledger" placeholder="Order, tracking or cheque ID">
       <select name="courier" aria-label="Courier status"><option value="">All courier statuses</option>{% for status in shipment_statuses %}<option{% if status == ledger_page.courier %} selected{% endif %}>{{ status }}</option>{% endfor %}</select>
       <select name="payment" aria-label="Payment status"><option value="">All payment statuses</option><option value="paid"{% if ledger_page.payment == 'paid' %} selected{% endif %}>Paid</option><option value="unmatched"{% if ledger_page.payment == 'unmatched' %} selected{% endif %}>No confirmed paid cheque</option></select>
       <button type="submit">Apply filters</button>
     </form>
+    {% if ledger_page.charge %}<p class="active-charge">Charge filter <strong>{{ ledger_page.charge_label }}</strong><a href="{{ url_for('payments_page', view='shipments', q=ledger_page.query or None, courier=ledger_page.courier or None, payment=ledger_page.payment or None, embedded=request.args.get('embedded')) }}">Clear charge filter</a></p>{% endif %}
     {% if ledger_page.rows %}
-    <div class="pay-table-wrap"><table class="pay-table"><thead><tr><th>Order</th><th>Reference</th><th>Tracking</th><th>Order date</th><th>Courier status</th><th>Payment status</th><th>Cheque</th><th>Collectible COD</th><th>Deductions</th><th>Net balance</th></tr></thead><tbody>
+    <div class="pay-table-wrap"><table class="pay-table"><thead><tr><th>Order</th><th>Reference</th><th>Tracking</th><th>Order date</th><th>Courier status</th><th>Payment status</th><th>Cheque</th><th>Collectible COD</th><th>{% if ledger_page.charge %}{{ ledger_page.charge_label }}{% else %}Deductions{% endif %}</th><th>Net balance</th></tr></thead><tbody>
       {% for row in ledger_page.rows %}<tr>
         <td data-label="Order"><strong>{{ row.order_no or '—' }}</strong></td><td data-label="Reference">{{ row.reference or '—' }}</td><td data-label="Tracking">{{ row.tracking_no or '—' }}</td><td data-label="Date">{{ row.order_date or '—' }}</td>
         <td data-label="Courier status"><span class="status{% if row.display_status == 'Problem' %} unpaid{% endif %}" title="{{ row.live_courier_status or row.order_status or '' }}">{{ row.display_status }}</span></td>
         <td data-label="Payment status"><span class="status {% if row.payment_status == 'Paid' %}paid{% elif row.payment_status == 'Pending cheque' %}pending{% else %}unpaid{% endif %}">{{ row.payment_status }}</span></td>
         <td data-label="Cheque">{{ cheque_id(row.cheque_no or '—') }}{% if row.payment_entry_type %}<div class="muted">{{ row.payment_entry_type }}</div>{% endif %}</td>
-        <td data-label="Collectible COD" class="money">{{ pkr(row.collectible_cod_cents) }}</td><td data-label="Deductions" class="money">PKR {{ row.deductions|format_currency }}</td><td data-label="Net balance" class="money">{{ pkr(row.display_net_cents) }}</td>
+        <td data-label="Collectible COD" class="money">{{ pkr(row.collectible_cod_cents) }}</td><td data-label="{{ ledger_page.charge_label if ledger_page.charge else 'Deductions' }}" class="money">{% if ledger_page.charge %}{{ pkr(row.charge_amounts[ledger_page.charge]) }}{% else %}PKR {{ row.deductions|format_currency }}{% endif %}</td><td data-label="Net balance" class="money">{{ pkr(row.display_net_cents) }}</td>
       </tr>{% endfor %}
     </tbody></table></div>
     <nav class="ledger-pager" aria-label="Shipment ledger pages">
-      {% if ledger_page.page > 1 %}<a href="{{ url_for('payments_page', q=ledger_page.query, courier=ledger_page.courier, payment=ledger_page.payment, page=ledger_page.page-1, embedded=request.args.get('embedded'), _anchor='shipment-ledger') }}">Previous</a>{% endif %}
+      {% if ledger_page.page > 1 %}<a href="{{ url_for('payments_page', view='shipments', charge=ledger_page.charge or None, q=ledger_page.query, courier=ledger_page.courier, payment=ledger_page.payment, page=ledger_page.page-1, embedded=request.args.get('embedded'), _anchor='shipment-ledger') }}">Previous</a>{% endif %}
       <span>Page {{ ledger_page.page }} of {{ ledger_page.pages }}</span>
-      {% if ledger_page.page < ledger_page.pages %}<a href="{{ url_for('payments_page', q=ledger_page.query, courier=ledger_page.courier, payment=ledger_page.payment, page=ledger_page.page+1, embedded=request.args.get('embedded'), _anchor='shipment-ledger') }}">Next</a>{% endif %}
+      {% if ledger_page.page < ledger_page.pages %}<a href="{{ url_for('payments_page', view='shipments', charge=ledger_page.charge or None, q=ledger_page.query, courier=ledger_page.courier, payment=ledger_page.payment, page=ledger_page.page+1, embedded=request.args.get('embedded'), _anchor='shipment-ledger') }}">Next</a>{% endif %}
     </nav>
     {% else %}<div class="empty">No shipment entries match these filters.</div>{% endif %}
     </div>
@@ -298,7 +366,7 @@
         button.setAttribute('aria-expanded', String(!collapsed));
         button.title = collapsed ? 'Expand section' : 'Fold section';
       };
-      apply(Boolean(saved[name]));
+      apply(location.hash !== '#'+panel.id && Boolean(saved[name]));
       button.addEventListener('click', () => {
         const collapsed = !panel.classList.contains('is-collapsed');
         apply(collapsed);

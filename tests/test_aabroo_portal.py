@@ -137,6 +137,7 @@ def test_aabroo_orders_are_available_to_scanner(monkeypatch):
 
 def test_employee_return_report_tags_aabroo_store(monkeypatch):
     tagged = []
+    monkeypatch.setattr(main, "build_employee_portal_orders", lambda: [{"source": "aabroo", "shopify_id": "987"}])
     monkeypatch.setattr(
         main,
         "apply_employee_portal_order_tag",
@@ -209,7 +210,10 @@ def test_aabroo_internal_ledger_renders_full_order_workflow(monkeypatch):
     monkeypatch.setattr(main, "load_aghaje_order_item_cost_overrides", lambda: {})
     monkeypatch.setattr(main, "_aabroo_settlements", lambda: [])
 
-    response = main.app.test_client().get("/aabroo-orders")
+    client = main.app.test_client()
+    with client.session_transaction() as browser:
+        browser[main.ADMIN_PORTAL_SESSION_KEY] = True
+    response = client.get("/aabroo-orders")
 
     assert response.status_code == 200
     assert b"Aabroo Orders" in response.data
@@ -224,7 +228,10 @@ def test_aabroo_order_update_persists_costs_and_ledger_fields(monkeypatch):
     monkeypatch.setattr(main, "upsert_aghaje_item_cost_override", lambda *args: saved["defaults"].append(args) or True)
     monkeypatch.setattr(main, "upsert_aghaje_order_override", lambda *args: saved["order"].append(args) or True)
 
-    response = main.app.test_client().post("/aabroo-orders/update", json={
+    client = main.app.test_client()
+    with client.session_transaction() as browser:
+        browser[main.ADMIN_PORTAL_SESSION_KEY] = True
+    response = client.post("/aabroo-orders/update", json={
         "order_id": "#AB1001",
         "payment_status": "Paid",
         "delivery_status": "Delivered",

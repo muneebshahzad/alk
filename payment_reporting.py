@@ -100,3 +100,47 @@ def reporting_metrics(shipments, cheques, estimated_received, today=None):
         "other_cod": sum(row["report_gross_cents"] for status in ("Returning", "In transit", "Problem") for row in groups[status]),
         "deductions": deductions, "deduction_rate": deductions / delivered_gross * 100 if delivered_gross else None,
     }
+
+
+CHARGE_LABELS = {
+    "DC": "Delivery charges",
+    "OC": "Other charges",
+    "SALES TAX": "Sales tax withheld",
+    "INCOME TAX": "Income tax withheld",
+    "UNSPECIFIED": "Unspecified charge",
+}
+
+
+def charge_label(code):
+    return CHARGE_LABELS.get(code, code)
+
+
+def cost_breakdown(shipments, delivered_cod, status_filter=""):
+    status_filter = status_filter if status_filter in SHIPMENT_STATUSES else ""
+    statuses = {status: {"courier": 0, "tax": 0, "total": 0} for status in SHIPMENT_STATUSES}
+    codes = {}
+    unclassified = 0
+    for row in shipments:
+        status = row["display_status"]
+        total = cents(row.get("deductions"))
+        amounts = statuses[status]
+        amounts["courier"] += cents(row.get("courier_deductions"))
+        amounts["tax"] += cents(row.get("withholding_tax"))
+        amounts["total"] += total
+        if status_filter and status != status_filter:
+            continue
+        charges = row.get("charge_amounts") or {}
+        unclassified += total - sum(charges.values())
+        for code, value in charges.items():
+            entry = codes.setdefault(code, {"code": code, "label": charge_label(code), "amount": 0, "shipments": 0})
+            entry["amount"] += value
+            entry["shipments"] += 1
+
+    total = sum(amounts["total"] for amounts in statuses.values())
+    return {
+        "statuses": statuses, "status_filter": status_filter,
+        "codes": sorted(codes.values(), key=lambda item: (-item["amount"], item["code"])),
+        "unclassified": unclassified, "total": total,
+        "delivered_rate": statuses["Delivered"]["total"] / delivered_cod * 100 if delivered_cod else None,
+        "selected_total": statuses[status_filter]["total"] if status_filter else total,
+    }

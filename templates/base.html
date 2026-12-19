@@ -9,7 +9,7 @@
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     html, body { height: 100%; }
-    body { font-family: 'DM Sans', sans-serif; background: #f8f9fc; color: #3a3b45; -webkit-font-smoothing: antialiased; display: none; }
+    body { font-family: 'DM Sans', sans-serif; background: #f8f9fc; color: #3a3b45; -webkit-font-smoothing: antialiased; }
     body.embedded { display: block; }
     ::-webkit-scrollbar { width: 5px; height: 5px; }
     ::-webkit-scrollbar-track { background: transparent; }
@@ -116,22 +116,7 @@
 </head>
 <body class="{% if embedded_mode %}embedded{% endif %}">
 
-<script>
-(function() {
-  {% if skip_base_password_prompt %}
-  document.body.style.display = 'block';
-  return;
-  {% endif %}
-  const pw = 'alk';
-  const ttl = 10 * 60 * 1000;
-  const last = localStorage.getItem('alkaramatAdminLastAccess');
-  if (last && Date.now() - last < ttl) { document.body.style.display = 'block'; return; }
-  let entered;
-  do { entered = prompt('Enter password:'); if (entered === null) break; }
-  while (entered !== pw && (alert('Wrong password') || true));
-  if (entered === pw) { localStorage.setItem('alkaramatAdminLastAccess', Date.now()); document.body.style.display = 'block'; }
-})();
-</script>
+
 
 <div id="app">
   <!-- ── Sidebar ── -->

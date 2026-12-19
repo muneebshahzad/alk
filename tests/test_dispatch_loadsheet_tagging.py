@@ -48,7 +48,10 @@ def test_legacy_bulk_tag_saves_selected_warehouse(monkeypatch):
     monkeypatch.setattr(main.shopify.Order, "find", lambda _order_id: order)
     monkeypatch.setattr(main.time, "sleep", lambda _seconds: None)
 
-    response = main.app.test_client().post("/api/apply_bulk_tag", json={
+    client = main.app.test_client()
+    with client.session_transaction() as browser:
+        browser[main.ADMIN_PORTAL_SESSION_KEY] = True
+    response = client.post("/api/apply_bulk_tag", json={
         "order_ids": [123],
         "tag_type": "DISPATCHED",
         "warehouse_tag": "Engineer Town",

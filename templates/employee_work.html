@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Staff workspace · Al Karamat</title>
+  <style>
+    :root { font: 15px/1.5 system-ui, sans-serif; color:#24304a; background:#f4f6fb; }
+    body { margin:0; } main { max-width:1080px; margin:auto; padding:clamp(14px,3vw,32px); }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:18px; }
+    h1,h2,p { margin:0; } h1 { font-size:clamp(24px,4vw,34px); letter-spacing:-.03em; } h2 { font-size:18px; margin-bottom:12px; }
+    nav, form, .links { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+    nav { margin:14px 0; } a { color:#28558f; } nav a, button, .button { border:1px solid #ccd8eb; background:#fff; color:#244c81; padding:8px 12px; border-radius:8px; text-decoration:none; font:inherit; font-weight:650; cursor:pointer; }
+    nav a[aria-current="page"], button.primary { background:#234a80; color:white; border-color:#234a80; }
+    .panel { background:white; border:1px solid #dce3ee; border-radius:12px; padding:14px; margin-bottom:12px; }
+    .item { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; align-items:center; }
+    .product { display:flex; gap:10px; align-items:center; min-width:0; } .product img { width:44px; height:44px; border-radius:7px; object-fit:cover; }
+    .quiet, small { color:#53637a; } .count { font-weight:750; color:#193c72; font-variant-numeric:tabular-nums; }
+    form { margin:8px 0; } input,select { font:inherit; color:inherit; max-width:100%; min-width:0; padding:7px; border:1px solid #ccd8eb; border-radius:7px; }
+    input[type="number"] { width:6rem; } .message { background:#e8f5ef; padding:10px; border-radius:8px; margin:8px 0; } .error { background:#fff0eb; color:#8c3026; }
+    details { margin-top:8px; } summary { cursor:pointer; font-weight:650; color:#28558f; }
+    .product > div { overflow-wrap:anywhere; } .order-summary { display:grid; gap:4px; }
+    @media print { header a,nav,button,form,.no-print { display:none!important; } body { background:white; } .panel { break-inside:avoid; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header><h1>Staff workspace</h1><div class="links"><a class="button" href="{{ url_for('employee_portal') }}">Scanner</a><a class="button" href="{{ url_for('employee_portal_orders') }}">Orders</a></div></header>
+    <nav aria-label="Staff workflows">
+      {% for key, label in [('picking','Picking list'),('bookings','Book & print'),('shipments','Shipments'),('followup','Delivery follow-up')] %}
+      <a href="{{ url_for('employee_portal_work', view=key) }}"{% if view == key %} aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+    {% for category, message in get_flashed_messages(with_categories=true) %}<p class="message {{ category }}" role="status">{{ message }}</p>{% endfor %}
+    {% if error %}<p class="message error" role="status">{{ error }}</p>{% endif %}
+
+    {% if view == 'picking' %}
+      <header><h2>Items to pick</h2><button type="button" onclick="window.print()">Print list</button></header>
+      {% for row in rows %}
+      <article class="panel item">
+        <div class="product">{% if row.image %}<img src="{{ row.image }}" alt="">{% endif %}<div><strong>{{ row.title }}</strong><br><small>{{ row.orders|length }} order(s)</small></div></div>
+        <span class="count">×{{ row.quantity }}</span>
+      </article>
+      {% else %}<p class="panel quiet">No items are waiting to be picked.</p>{% endfor %}
+
+    {% elif view == 'bookings' %}
+      <h2>Unbooked Shopify orders</h2>
+      {% for row in rows %}
+      <article class="panel">
+        <div class="item"><strong>#{{ row.number }} · {{ row.customer.name }}</strong><span class="count">{% if row.cod is not none %}COD PKR {{ row.cod|format_currency }}{% else %}COD needs review{% endif %}</span></div>
+        <div class="quiet">{{ row.customer.city or 'City not recorded' }}</div>
+        <div>{% for item in row['items'] %}{{ item.product_title }} ×{{ item.fulfillable_quantity|default(item.quantity, true) }}{% if not loop.last %} · {% endif %}{% endfor %}</div>
+        {% if row.booking_error or error %}
+          <p class="quiet">{{ row.booking_error or error }}</p>
+        {% else %}
+          <form method="post" action="{{ url_for('employee_book_order') }}">
+            <input type="hidden" name="order_id" value="{{ row.id }}">
+            <label>Service <select name="service_type" required>{% for service in row.city_match.services %}<option value="{{ service }}">{{ service|title }}</option>{% endfor %}</select></label>
+            <label>Weight (kg) <input name="weight" type="number" min="0.01" step="0.01" required></label>
+            {% if row.is_replacement %}<label><input type="checkbox" name="replacement_confirmed" value="yes" required> Confirm replacement</label>{% endif %}
+            <button class="primary" type="submit">Book shipment</button>
+          </form>
+        {% endif %}
+      </article>
+      {% else %}<p class="panel quiet">No unbooked Shopify orders are in the current queue.</p>{% endfor %}
+      <h2>Recent bookings</h2>
+      {% for row in logs %}<article class="panel item"><div><strong>#{{ row.order_number }}</strong> · {{ row.tracking_no }}<br><small>{% if row.shopify_fulfilled %}Fulfilled in Shopify{% else %}Shopify fulfillment needs admin review{% endif %}</small></div><a class="button" href="{{ url_for('trax_booking_label', tracking_number=row.tracking_no) }}" target="_blank" rel="noopener">Print label</a></article>
+      {% else %}<p class="panel quiet">No booking labels yet.</p>{% endfor %}
+
+    {% elif view == 'shipments' %}
+      <h2>Find shipments</h2>
+      <form method="get" action="{{ url_for('employee_portal_work') }}">
+        <input type="hidden" name="view" value="shipments">
+        <label>Search <input name="q" maxlength="100" placeholder="Order, tracking, product or customer" value="{{ request.args.get('q','') }}"></label>
+        <label>Status <select name="status"><option value="">All statuses</option>{% for status in status_options %}<option{% if request.args.get('status') == status %} selected{% endif %}>{{ status }}</option>{% endfor %}</select></label>
+        <button type="submit">Search</button>
+      </form>
+      {% for row in rows %}
+      <article class="panel item"><div><strong>#{{ row.number }} · {{ row.title }}</strong><br><small>{{ row.source }} · Qty {{ row.quantity }} · {{ row.status }}</small></div>{% if row.tracking %}<a href="{{ url_for('displayTracking', tracking_num=row.tracking) }}">{{ row.tracking }}</a>{% endif %}</article>
+      {% else %}<p class="panel quiet">No shipments match these filters.</p>{% endfor %}
+
+    {% elif view == 'followup' %}
+      <h2>Shipper advice</h2>
+      {% for row in advice %}
+      <article class="panel">
+        <strong>{{ row.tracking_no }}</strong> <small>{{ row.reason or row.shipper_advice_reason or '' }}</small>
+        <form method="post" action="{{ url_for('employee_shipper_advice') }}">
+          <input type="hidden" name="tracking_number" value="{{ row.tracking_no }}">
+          <label>Action <select name="advice_status" required><option value="">Select</option><option value="reattempt">Reattempt</option><option value="return">Return</option></select></label>
+          <label>Remarks <input name="remarks" maxlength="500" required></label>
+          <button class="primary" type="submit">Send advice</button>
+        </form>
+      </article>
+      {% else %}<p class="panel quiet">No shipments are awaiting advice.</p>{% endfor %}
+      <h2>Customer follow-up</h2>
+      {% for row in rows %}
+      {% set customer = row.customer_details or {} %}
+      <article class="panel">
+        <div class="order-summary"><strong>#{{ row.order_num or row.order_id }} · {{ customer.name or 'Customer' }}</strong><small>{{ row.status }} · {{ customer.city or 'City not recorded' }}</small>
+          {% if customer.phone %}<a href="tel:{{ customer.phone }}">{{ customer.phone }}</a>{% endif %}
+        </div>
+        {% set history = contacts.get(row.id|string, []) %}
+        {% if history %}<details><summary>Contact history</summary>{% for contact in history %}<p>{{ contact.outcome }}{% if contact.remarks %} · {{ contact.remarks }}{% endif %}</p>{% endfor %}</details>{% endif %}
+        <form method="post" action="{{ url_for('employee_delivery_contact') }}">
+          <input type="hidden" name="order_id" value="{{ row.id }}">
+          <label>Outcome <select name="outcome" required><option value="">Select</option>{% for outcome in outcomes %}<option>{{ outcome }}</option>{% endfor %}</select></label>
+          <label>Notes <input name="remarks" maxlength="1000"></label>
+          <button class="primary" type="submit">Save contact</button>
+        </form>
+      </article>
+      {% else %}<p class="panel quiet">No orders need customer follow-up.</p>{% endfor %}
+    {% endif %}
+
+    {% if pages > 1 and view != 'picking' %}
+    <nav aria-label="Worklist pages">
+      {% if page > 1 %}<a href="{{ url_for('employee_portal_work', view=view, q=request.args.get('q'), status=request.args.get('status'), page=page-1) }}">Previous</a>{% endif %}
+      <span>Page {{ page }} of {{ pages }}</span>
+      {% if page < pages %}<a href="{{ url_for('employee_portal_work', view=view, q=request.args.get('q'), status=request.args.get('status'), page=page+1) }}">Next</a>{% endif %}
+    </nav>
+    {% endif %}
+  </main>
+</body>
+</html>

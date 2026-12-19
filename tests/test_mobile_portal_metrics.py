@@ -3,6 +3,8 @@ from pathlib import Path
 import re
 import unittest
 
+from settlement_allocation import cents
+
 
 tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text())
 wanted = {
@@ -30,6 +32,7 @@ def parse_int(value, default=0):
 namespace = {
     "re": re,
     "parse_money": parse_money,
+    "cents": cents,
     "parse_int": parse_int,
     "PAID_FINANCIAL_STATUSES": {"paid", "partially_paid"},
     "is_digidokaan_tracking_number": lambda value: str(value or "").startswith("223"),

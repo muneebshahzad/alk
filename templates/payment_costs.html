@@ -1,0 +1,60 @@
+<section class="cost-summary" aria-labelledby="cost-heading">
+  <div class="cost-heading">
+    <h2 id="cost-heading">Cost breakdown</h2>
+    <p>Compare the charges on delivered parcels with the cost of all shipments.</p>
+  </div>
+  <div class="cost-metrics">
+    <div><span>All recorded charges</span><strong>{{ pkr(costs.total) }}</strong><small>{% if overview.deduction_rate is not none %}{{ '%.2f'|format(overview.deduction_rate) }}%{% else %}Rate unavailable{% endif %} of delivered COD</small></div>
+    <div><span>Charges on delivered parcels</span><strong>{{ pkr(costs.statuses.Delivered.total) }}</strong><small>{% if costs.delivered_rate is not none %}{{ '%.2f'|format(costs.delivered_rate) }}%{% else %}Rate unavailable{% endif %} of delivered COD</small></div>
+    <div><span>Charges on other parcels</span><strong>{{ pkr(costs.total - costs.statuses.Delivered.total) }}</strong><small>Includes returns and shipments still in progress</small></div>
+  </div>
+  <p class="cost-base">Delivered COD used for both rates <strong>{{ pkr(overview.delivered_cod) }}</strong></p>
+</section>
+
+<section class="pay-panel">
+  <div class="pay-panel-head"><h2>By shipment status</h2></div>
+  <div class="pay-table-wrap cost-table-wrap">
+    <table class="pay-table cost-table">
+      <thead><tr><th scope="col">Status</th><th scope="col">Courier charges</th><th scope="col">Tax withheld</th><th scope="col">Total charges</th></tr></thead>
+      <tbody>
+        {% for status, amounts in costs.statuses.items() %}
+        <tr>
+          <td data-label="Status"><a href="{{ url_for('payments_page', view='costs', courier=status, embedded=request.args.get('embedded'), _anchor='charge-types') }}">{{ status }}</a></td>
+          <td data-label="Courier charges" class="money">{{ pkr(amounts.courier) }}</td>
+          <td data-label="Tax withheld" class="money">{{ pkr(amounts.tax) }}</td>
+          <td data-label="Total charges" class="money">{{ pkr(amounts.total) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="pay-panel" id="charge-types">
+  <div class="pay-panel-head cost-type-head">
+    <h2>By charge type</h2>
+    <form class="cost-filter" method="get" action="{{ url_for('payments_page', _anchor='charge-types') }}">
+      <input type="hidden" name="view" value="costs">
+      {% if request.args.get('embedded') %}<input type="hidden" name="embedded" value="{{ request.args.get('embedded') }}">{% endif %}
+      <label for="cost-status">Shipment status</label>
+      <select id="cost-status" name="courier">
+        <option value="">All statuses</option>
+        {% for status in shipment_statuses %}<option{% if status == costs.status_filter %} selected{% endif %}>{{ status }}</option>{% endfor %}
+      </select>
+      <button class="pay-button" type="submit">Apply</button>
+    </form>
+  </div>
+  {% if costs.codes %}
+  <div class="cost-types">
+    {% for item in costs.codes %}
+    <div class="cost-type">
+      <div class="cost-type-info"><strong>{{ item.label }}</strong><small>{{ item.shipments }} shipments{% if item.code != item.label %} · {{ item.code }}{% endif %}</small></div>
+      <progress value="{{ item.amount }}" max="{{ costs.selected_total or 1 }}" aria-label="{{ item.label }} share of selected charges"></progress>
+      <div class="cost-type-value"><strong>{{ pkr(item.amount) }}</strong><a href="{{ url_for('payments_page', view='shipments', charge=item.code, courier=costs.status_filter or None, embedded=request.args.get('embedded')) }}">View shipments</a></div>
+    </div>
+    {% endfor %}
+  </div>
+  {% elif not costs.unclassified %}<p class="empty">No charges recorded for this selection.</p>{% endif %}
+  {% if costs.unclassified %}<p class="cost-explainer">Charge codes are unavailable for {{ pkr(costs.unclassified) }} in this snapshot. These amounts are included in the status totals above.</p>{% endif %}
+  {% if costs.codes %}<p class="cost-explainer">DigiDokaan groups additional fees under Other charges and leaves some codes, such as PC, undefined in the settlement ledger.</p>{% endif %}
+</section>

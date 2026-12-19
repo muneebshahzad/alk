@@ -16,6 +16,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from flask import Flask, render_template, jsonify, request, flash, redirect, url_for, abort, session, send_from_directory, has_request_context
 from markupsafe import Markup
+from portal_access import employee_accounts, enforce_portal_access, valid_employee_session, verify_employee_password
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlencode, urlparse
 import pymssql, shopify
@@ -95,10 +96,10 @@ from digidokaan import (
 )
 from finance import build_entry, finance_dashboard, money, post_journal, reverse_journal
 from shipper_advice_state import advice_request_key, remove_acknowledged_advice
-from payment_reporting import SHIPMENT_STATUSES, reporting_metrics, shipment_day
+from payment_reporting import SHIPMENT_STATUSES, charge_label, cost_breakdown, reporting_metrics, shipment_day
 from settlement_allocation import (
     CHEQUE_KEYS as ALLOCATION_CHEQUE_KEYS, TRACKING_KEYS as ALLOCATION_TRACKING_KEYS,
-    allocate_cheques, order_reference, partnership_settings, settlement_lines, shopify_order_day,
+    allocate_cheques, cents, order_reference, partnership_settings, settlement_lines, shopify_order_day,
 )
 from tracking_resolver import (
     clean_tracking_status_label,
@@ -120,8 +121,10 @@ from leopards import (
 )
 
 app = Flask(__name__)
-app.debug = True
-app.secret_key = os.getenv('APP_SECRET_KEY', 'default_secret_key')
+app.secret_key = os.getenv("APP_SECRET_KEY") or secrets.token_hex(32)
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  SESSION_COOKIE_SECURE=os.getenv("PORTAL_ALLOW_HTTP") != "1",
+                  PERMANENT_SESSION_LIFETIME=timedelta(hours=12))
 pre_loaded = 0
 order_details = []
 daraz_orders = []
@@ -138,9 +141,9 @@ shipper_advice_action_cache = set()
 EMPLOYEE_PORTAL_SESSION_KEY = "employee_portal_authenticated"
 ADMIN_PORTAL_SESSION_KEY = "admin_portal_authenticated"
 AABROO_PORTAL_SESSION_KEY = "aabroo_portal_authenticated"
-EMPLOYEE_PORTAL_PASSWORD = os.getenv("EMPLOYEE_PORTAL_PASSWORD", "@@@t")
-ADMIN_PORTAL_PASSWORD = os.getenv("ADMIN_PORTAL_PASSWORD", "security")
-AABROO_PORTAL_PASSWORD = os.getenv("AABROO_PORTAL_PASSWORD", "security")
+EMPLOYEE_PORTAL_PASSWORD = os.getenv("EMPLOYEE_PORTAL_PASSWORD", "")
+ADMIN_PORTAL_PASSWORD = os.getenv("ADMIN_PORTAL_PASSWORD", "")
+AABROO_PORTAL_PASSWORD = os.getenv("AABROO_PORTAL_PASSWORD", "")
 AABROO_SETTLEMENTS_KEY = "aabroo_cash_settlements_v1"
 ADMIN_PORTAL_RP_ID = os.getenv("ADMIN_PORTAL_RP_ID", "dashboard.alkaramat.com").strip()
 ADMIN_PORTAL_ORIGIN = os.getenv("ADMIN_PORTAL_ORIGIN", "https://dashboard.alkaramat.com").rstrip("/")
@@ -150,6 +153,7 @@ SHOPIFY_OAUTH_STATE_SESSION_KEY = "shopify_oauth_state"
 PRODUCT_COSTS_SETTING_KEY = "product_cost_overrides_v1"
 ABANDONED_VIEWED_SETTING_KEY = "abandoned_checkout_viewed_v1"
 TRAX_BOOKING_LOG_SETTING_KEY = "trax_booking_log_v1"
+trax_booking_lock = threading.Lock()
 TRAX_LOAD_SHEET_LOG_SETTING_KEY = "trax_load_sheet_log_v1"
 PAID_FINANCIAL_STATUSES = {"paid", "partially_paid", "partially refunded", "partially_refunded"}
 DARAZ_API_URL = os.getenv("DARAZ_API_URL", "https://api.daraz.pk/rest").rstrip("/")
@@ -609,7 +613,6 @@ def inject_daraz_context():
     return {
         "daraz_oauth_url": get_daraz_authorize_url(),
         "embedded_mode": request.args.get("embedded") == "1",
-        "skip_base_password_prompt": bool(session.get(ADMIN_PORTAL_SESSION_KEY)),
     }
 
 
@@ -1565,11 +1568,23 @@ def get_delivery_followup_summary(orders=None):
 
 
 def employee_portal_is_authenticated():
-    return bool(session.get(EMPLOYEE_PORTAL_SESSION_KEY) or session.get(ADMIN_PORTAL_SESSION_KEY))
+    return admin_portal_is_authenticated() or valid_employee_session(session.get(EMPLOYEE_PORTAL_SESSION_KEY))
 
 
 def admin_portal_is_authenticated():
     return bool(session.get(ADMIN_PORTAL_SESSION_KEY))
+
+
+@app.before_request
+def enforce_dashboard_access():
+    return enforce_portal_access(admin_portal_is_authenticated, employee_portal_is_authenticated, AABROO_PORTAL_SESSION_KEY)
+
+
+@app.after_request
+def protect_portal_responses(response):
+    if request.endpoint and request.endpoint != "static":
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _admin_passkey_descriptors(passkeys):
@@ -1580,7 +1595,9 @@ def _admin_passkey_descriptors(passkeys):
 
 
 def employee_portal_safe_next_url(candidate):
-    if candidate and str(candidate).startswith("/employee_portal"):
+    if candidate and urlparse(candidate).path in {
+        "/employee_portal", "/employee_portal/orders", "/employee_portal/load-sheets", "/employee_portal/work"
+    } and candidate.startswith("/employee_portal") and "\\" not in candidate:
         return candidate
     return url_for("employee_portal")
 
@@ -2216,8 +2233,13 @@ def bookings_page():
 @app.route('/api/bookings/trax', methods=['POST'])
 def create_trax_bookings_api():
     requested = (request.get_json(silent=True) or {}).get("bookings") or []
-    if not requested or len(requested) > 30:
+    if not isinstance(requested, list) or not 1 <= len(requested) <= 30:
         return jsonify({"success": False, "error": "Select between 1 and 30 orders"}), 400
+    with trax_booking_lock:
+        return submit_trax_bookings(requested)
+
+
+def submit_trax_bookings(requested, *, employee=False):
     try:
         metadata = fetch_booking_metadata()
     except Exception as error:
@@ -2225,7 +2247,12 @@ def create_trax_bookings_api():
     city_by_id = {str(city.get("id")): city for city in metadata.get("cities", [])}
     results = []
     for request_row in requested:
+        if not isinstance(request_row, dict):
+            results.append({"success": False, "error": "Invalid booking."})
+            continue
         try:
+            if employee:
+                request_row = employee_trax_booking_payload(request_row, list(city_by_id.values()))
             order_requests = request_row.get("orders") or [{"order_id": request_row.get("order_id"), "items": request_row.get("items")}]
             order_selections = []
             for order_request in order_requests:
@@ -2270,7 +2297,7 @@ def create_trax_bookings_api():
                 raise ValueError("Customer name, valid phone and address are required")
             cod_amount = round(parse_money(request_row.get("cod_amount")), 2)
             weight = float(request_row.get("weight") or 0)
-            if cod_amount < 0 or weight <= 0:
+            if cod_amount < 0 or not 0 < weight < float("inf"):
                 raise ValueError("COD and weight values are invalid")
             booking_key = "merge|" + "|".join(sorted(
                 trax_booking_key(selection["order"]["id"], selection["items"])
@@ -2304,6 +2331,7 @@ def create_trax_bookings_api():
                 "city": city.get("name"), "service_type": service, "cod_amount": cod_amount, "weight": weight,
                 "items": selected, "booked_at": datetime.now().isoformat(timespec="seconds"),
                 "shopify_fulfilled": False, "shopify_error": "Pending",
+                "booked_by": employee_actor() if employee else "admin",
             }
             save_trax_booking_log(log)
             fulfillment_results = [
@@ -2341,12 +2369,11 @@ def trax_booking_label(tracking_number):
         abort(404)
     try:
         label = fetch_trax_label(log.get("order_no"), tracking_number)
-        if str(label).startswith(("https://", "http://")):
-            host = (urlparse(label).hostname or "").casefold()
-            if host == "digidokaan.pk" or host.endswith(".digidokaan.pk"):
-                return redirect(label)
-            abort(502)
-        return make_response(str(label), 200, {"Content-Type": "text/html; charset=utf-8"})
+        parsed = urlparse(str(label or ""))
+        host = (parsed.hostname or "").casefold()
+        if parsed.scheme == "https" and (host == "digidokaan.pk" or host.endswith(".digidokaan.pk")):
+            return redirect(label)
+        return "DigiDokaan did not provide a printable label.", 502
     except Exception as error:
         return f"Could not generate label: {error}", 502
 
@@ -2884,11 +2911,18 @@ def payments_page():
     shipments = [dict(row) for row in dashboard.get("shipments", [])]
     cards = {card["label"]: card for card in dashboard.get("cards", [])}
     overview = reporting_metrics(shipments, dashboard.get("cheques", []), cards.get("Payment received", {}).get("value"))
+    payment_view = request.args.get("view") or "overview"
+    if payment_view not in {"overview", "costs", "cheques", "shipments", "review"}:
+        payment_view = "overview"
     query = request.args.get("q", "").strip()[:100]
     courier_filter = request.args.get("courier", "")
     payment_filter = request.args.get("payment", "")
+    charge_filter = request.args.get("charge", "").strip()[:80]
+    if payment_view == "overview" and (query or courier_filter or payment_filter or charge_filter or "page" in request.args):
+        payment_view = "shipments"
     filtered = [row for row in shipments if (
         (not courier_filter or row["display_status"] == courier_filter)
+        and (not charge_filter or (row.get("charge_amounts") or {}).get(charge_filter, 0))
         and (not payment_filter or (row.get("payment_status") == "Paid") == (payment_filter == "paid"))
         and (not query or any(query.casefold() in str(row.get(key) or "").casefold()
                               for key in ("order_no", "reference", "tracking_no", "cheque_no")))
@@ -2896,7 +2930,8 @@ def payments_page():
     page_count = max(1, (len(filtered) + 49) // 50)
     page = min(page_count, max(1, request.args.get("page", 1, type=int)))
     ledger_page = {"rows": filtered[(page - 1) * 50:page * 50], "page": page, "pages": page_count,
-                   "total": len(filtered), "query": query, "courier": courier_filter, "payment": payment_filter}
+                   "total": len(filtered), "query": query, "courier": courier_filter, "payment": payment_filter,
+                   "charge": charge_filter, "charge_label": charge_label(charge_filter)}
     allocation_review = [
         (cheque, item) for cheque in dashboard.get("cheques", [])
         for item in (cheque.get("allocation") or {}).get("review", [])
@@ -2906,7 +2941,8 @@ def payments_page():
         payments_loading=state["running"], payments_error=state["error"],
         shipment_review=build_unsettled_shipment_review(shipments), overview=overview, legacy_cards=cards,
         ledger_page=ledger_page, shipment_statuses=SHIPMENT_STATUSES, allocation_review=allocation_review,
-        payment_view="review" if request.args.get("view") == "review" else "overview",
+        payment_view=payment_view,
+        costs=cost_breakdown(shipments, overview["delivered_cod"], courier_filter) if payment_view == "costs" else None,
     )
 
 
@@ -3125,6 +3161,7 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
         payment_entry_type = ""
         confirmed_cod_match = False
         entry_types = []
+        charge_amounts = {}
         for row in group.pop("rows"):
             entry_type = str(row.get("payment_type") or row.get("payment_mode") or "").strip().upper()
             if entry_type and entry_type not in entry_types:
@@ -3137,6 +3174,9 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
             else:
                 deduction_value = abs(charge) if charge else (abs(amount) if amount < 0 else 0.0)
                 deductions += deduction_value
+                if deduction_value:
+                    code = entry_type or "UNSPECIFIED"
+                    charge_amounts[code] = charge_amounts.get(code, 0) + cents(deduction_value)
                 if any(marker in entry_type for marker in ("WHT", "TAX", "WITHHOLD")):
                     withholding_tax += deduction_value
                 else:
@@ -3175,6 +3215,7 @@ def build_digidokaan_payment_dashboard(payments, operational_metrics=None, shopi
             "cod": round(effective_cod, 2), "deductions": round(deductions, 2),
             "courier_deductions": round(courier_deductions, 2),
             "withholding_tax": round(withholding_tax, 2),
+            "charge_amounts": charge_amounts,
             "net": round(effective_cod - deductions, 2), "entry_types": ", ".join(entry_types),
             "cheque_no": payment_cheque_id, "cheque_status": settlement_status,
             "payment_entry_type": payment_entry_type,
@@ -3423,10 +3464,13 @@ def build_payment_operational_metrics():
 
 @app.route('/api/shipper-advice', methods=['POST'])
 def post_shipper_advice():
-    data = request.get_json(silent=True) or {}
+    return submit_portal_shipper_advice(request.get_json(silent=True) or {})
+
+
+def submit_portal_shipper_advice(data):
     tracking_number = "".join(ch for ch in str(data.get("tracking_number") or "") if ch.isdigit())
     advice_status = str(data.get("advice_status") or "").strip().casefold()
-    remarks = str(data.get("remarks") or "").strip()
+    remarks = str(data.get("remarks") or "").strip()[:500]
     if not tracking_number or advice_status not in {"reattempt", "return"} or not remarks:
         return jsonify({"success": False, "error": "Tracking number, action and remarks are required."}), 400
 
@@ -4054,7 +4098,7 @@ def displayTracking(tracking_num):
             return await fetch_tracking_data(session, tracking_num)
 
     data = asyncio.run(async_func())
-    if is_tcs_tracking_number(tracking_num) and isinstance(data, list) and data and data[-1].get("TrackingSource") == "TCS Direct":
+    if employee_portal_is_authenticated() and is_tcs_tracking_number(tracking_num) and isinstance(data, list) and data and data[-1].get("TrackingSource") == "TCS Direct":
         order, item = find_order_item_by_tracking_number(tracking_num)
         if item is not None:
             apply_courier_tracking_update(order, item, {
@@ -4065,6 +4109,7 @@ def displayTracking(tracking_num):
         data=data if isinstance(data, list) else [],
         tracking_number=tracking_num,
         tracking_error=data.get("error") if isinstance(data, dict) else None,
+        show_customer=employee_portal_is_authenticated(),
     )
 
 
@@ -4224,7 +4269,10 @@ def undelivered():
 
 @app.route('/undelivered/contact', methods=['POST'])
 def save_undelivered_contact():
-    data = request.get_json(silent=True) or {}
+    return record_delivery_contact(request.get_json(silent=True) or {})
+
+
+def record_delivery_contact(data):
     order_id = str(data.get("order_id") or "").strip()
     outcome = str(data.get("outcome") or "").strip()
     remarks = str(data.get("remarks") or "").strip()[:1000]
@@ -4663,7 +4711,7 @@ async def refresh_trax_tracking_for_orders(orders):
     return sum(result is True for result in results)
 
 
-def build_pending_orders_mobile_data():
+def build_pending_orders_mobile_data(include_costs=True):
     refresh_daraz_cache_if_needed()
     try:
         asyncio.run(revalidate_pending_trax_shipments(order_details))
@@ -4672,11 +4720,8 @@ def build_pending_orders_mobile_data():
         print(f"Could not revalidate pending Trax shipments: {error}")
     all_orders = []
     statuses = load_order_statuses()
-    overrides = load_product_cost_overrides()
-    # Order payloads contain prices but Shopify keeps cost per item on the
-    # variant's InventoryItem. Build one catalogue so every pending line item
-    # can use the live Shopify cost instead of silently falling back to zero.
-    shopify_products = get_active_shopify_products()
+    overrides = load_product_cost_overrides() if include_costs else {}
+    shopify_products = get_active_shopify_products() if include_costs else []
     costs_by_variant = {
         str(row.get("variant_id")): parse_money(row.get("cost", 0))
         for row in shopify_products if row.get("variant_id")
@@ -4827,6 +4872,14 @@ def build_pending_orders_mobile_data():
         )
     # Shopify display dates can be timezone-naive while Daraz returns ISO dates
     # with an offset. Normalize both to numeric timestamps before comparing them.
+    if not include_costs:
+        for order in all_orders:
+            order.pop("pending_total_cost", None)
+            order.pop("order_link", None)
+            order.pop("tags", None)
+            for item in order["items_list"]:
+                item.pop("unit_cost", None)
+                item.pop("line_cost_total", None)
     return sorted(all_orders, key=lambda order: parse_date_timestamp(order.get("date")), reverse=True)
 
 
@@ -4916,8 +4969,7 @@ def build_employee_approval_items():
     return sorted(approvals, key=lambda item: parse_date_timestamp(item.get("date")), reverse=True)
 
 
-def get_active_shopify_products(limit=250):
-    overrides = load_product_cost_overrides()
+def get_active_shopify_products(limit=250, include_costs=True):
     try:
         products = shopify.Product.find(limit=limit, published_status="published")
     except Exception as error:
@@ -4953,6 +5005,11 @@ def get_active_shopify_products(limit=250):
         except Exception as error:
             print(f"Could not load next Shopify product page: {error}")
             break
+    if not include_costs:
+        for row in variants:
+            row.pop("inventory_item_id", None)
+        return variants
+    overrides = load_product_cost_overrides()
     try:
         shopify_costs = shopify_inventory_item_costs(row.get("inventory_item_id") for row in variants)
     except Exception as error:
@@ -4978,6 +5035,33 @@ def get_active_shopify_products(limit=250):
 
 def build_product_cost_rows(limit=250):
     return sorted(get_active_shopify_products(limit=limit), key=lambda row: str(row.get("title", "")).lower())
+
+
+def employee_catalog_order(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid order.")
+    if (str(payload.get("payment_status") or "Unpaid").strip().casefold() != "unpaid"
+            or any(parse_money(payload.get(field), 0) != 0 for field in ("discount_amount", "delivery_charges"))
+            or payload.get("custom_items")):
+        raise ValueError("An admin must approve payment, discounts, manual shipping and custom items.")
+    requested = payload.get("catalog_items") or []
+    if not isinstance(requested, list) or not requested or len(requested) > 50:
+        raise ValueError("Select between 1 and 50 catalog products.")
+    products = {str(row["variant_id"]): row for row in get_active_shopify_products(include_costs=False) if row.get("variant_id")}
+    items = []
+    for item in requested:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid catalog item.")
+        quantity = str(item.get("quantity") or "")
+        product = products.get(str(item.get("variant_id")))
+        if not product or not quantity.isdigit() or not 1 <= int(quantity) <= 100:
+            raise ValueError("Choose an available catalog product and a valid quantity.")
+        items.append({
+            "variant_id": product["variant_id"], "title": product["title"], "image": product["image"],
+            "price": product["price"], "quantity": int(quantity),
+        })
+    return {**payload, "payment_status": "Unpaid", "discount_amount": 0, "delivery_charges": 0,
+            "catalog_items": items, "custom_items": []}
 
 
 def build_admin_mobile_sections():
@@ -5134,19 +5218,25 @@ def employee_portal():
     next_url = employee_portal_safe_next_url(request.values.get("next"))
     if request.method == "POST":
         submitted_password = (request.form.get("password") or "").strip()
-        if submitted_password == EMPLOYEE_PORTAL_PASSWORD:
-            session[EMPLOYEE_PORTAL_SESSION_KEY] = True
+        identity = verify_employee_password(request.form.get("username", ""), submitted_password, EMPLOYEE_PORTAL_PASSWORD)
+        if identity:
+            session.pop(ADMIN_PORTAL_SESSION_KEY, None)
+            session.pop(AABROO_PORTAL_SESSION_KEY, None)
+            session[EMPLOYEE_PORTAL_SESSION_KEY] = identity
             session.permanent = True
             return redirect(next_url)
-        return render_template("employee_portal.html", view="login", login_error="Wrong password. Try again.", next_url=next_url, passkey_available=bool(load_employee_passkeys())), 401
+        return render_template("employee_portal.html", view="login", login_error="Sign-in failed. Try again.", next_url=next_url, named_accounts=employee_accounts() is not None, passkey_available=employee_accounts() is None and bool(load_employee_passkeys())), 401
+    named_accounts = employee_accounts() is not None
     if not employee_portal_is_authenticated():
-        return render_template("employee_portal.html", view="login", login_error="", next_url=next_url, passkey_available=bool(load_employee_passkeys()))
-    return render_template("employee_portal.html", view="portal", employee_orders=build_employee_portal_orders(), passkey_available=bool(load_employee_passkeys()))
+        return render_template("employee_portal.html", view="login", login_error="", next_url=next_url,
+                               named_accounts=named_accounts, passkey_available=not named_accounts and bool(load_employee_passkeys()))
+    return render_template("employee_portal.html", view="portal", employee_orders=build_employee_portal_orders(),
+                           named_accounts=named_accounts, passkey_available=not named_accounts and bool(load_employee_passkeys()))
 
 
 @app.route("/employee_portal/passkeys/register/options", methods=["POST"])
 def employee_passkey_registration_options():
-    if not employee_portal_is_authenticated():
+    if not employee_portal_is_authenticated() or employee_accounts() is not None:
         return jsonify({"success": False, "error": "Password login required."}), 401
     options = generate_registration_options(
         rp_id=ADMIN_PORTAL_RP_ID, rp_name="Alkaramat Employee",
@@ -5160,7 +5250,7 @@ def employee_passkey_registration_options():
 
 @app.route("/employee_portal/passkeys/register/verify", methods=["POST"])
 def employee_passkey_registration_verify():
-    if not employee_portal_is_authenticated():
+    if not employee_portal_is_authenticated() or employee_accounts() is not None:
         return jsonify({"success": False, "error": "Password login required."}), 401
     data = request.get_json(silent=True) or {}
     challenge = session.pop(EMPLOYEE_PASSKEY_CHALLENGE_KEY, "")
@@ -5176,6 +5266,8 @@ def employee_passkey_registration_verify():
 
 @app.route("/employee_portal/passkeys/login/options", methods=["POST"])
 def employee_passkey_login_options():
+    if employee_accounts() is not None:
+        return jsonify({"success": False, "error": "Sign in with your employee account."}), 403
     passkeys = load_employee_passkeys()
     if not passkeys:
         return jsonify({"success": False, "error": "Log in with the password once to enable fingerprint login."}), 404
@@ -5186,6 +5278,8 @@ def employee_passkey_login_options():
 
 @app.route("/employee_portal/passkeys/login/verify", methods=["POST"])
 def employee_passkey_login_verify():
+    if employee_accounts() is not None:
+        return jsonify({"success": False, "error": "Sign in with your employee account."}), 403
     data = request.get_json(silent=True) or {}; credential = data.get("credential") or {}
     challenge = session.pop(EMPLOYEE_PASSKEY_CHALLENGE_KEY, "")
     try:
@@ -5194,7 +5288,10 @@ def employee_passkey_login_verify():
         if not passkey: raise ValueError("Unknown passkey")
         verified = verify_authentication_response(credential=credential, expected_challenge=base64url_to_bytes(challenge), expected_rp_id=ADMIN_PORTAL_RP_ID, expected_origin=ADMIN_PORTAL_ORIGIN, credential_public_key=bytes(passkey["public_key"]), credential_current_sign_count=int(passkey["sign_count"] or 0), require_user_verification=True)
         update_employee_passkey_usage(credential_id, verified.new_sign_count)
-        session[EMPLOYEE_PORTAL_SESSION_KEY] = True; session.permanent = True
+        session.pop(ADMIN_PORTAL_SESSION_KEY, None)
+        session.pop(AABROO_PORTAL_SESSION_KEY, None)
+        session[EMPLOYEE_PORTAL_SESSION_KEY] = True
+        session.permanent = True
         return jsonify({"success": True, "redirect": url_for("employee_portal")})
     except Exception as error:
         print(f"Employee passkey login failed: {error}")
@@ -5205,7 +5302,9 @@ def employee_passkey_login_verify():
 def employee_portal_orders():
     if not employee_portal_is_authenticated():
         return redirect(url_for("employee_portal", next="/employee_portal/orders"))
-    return render_template("orders.html", all_orders=build_pending_orders_mobile_data(), employee_portal_mode=True)
+    can_adjust = admin_portal_is_authenticated()
+    return render_template("orders.html", all_orders=build_pending_orders_mobile_data(include_costs=can_adjust),
+                           employee_portal_mode=True, can_adjust_order=can_adjust)
 
 
 @app.route("/employee_portal/load-sheets")
@@ -5215,19 +5314,172 @@ def employee_portal_load_sheets():
     return render_template("load_sheets.html", load_sheets=load_trax_load_sheet_logs())
 
 
+def employee_actor():
+    identity = session.get(EMPLOYEE_PORTAL_SESSION_KEY)
+    return identity["name"] if isinstance(identity, dict) else "employee"
+
+
+def employee_trax_booking_payload(data, cities):
+    order = find_cached_order(str(data.get("order_id") or ""))
+    if not order or order.get("cancelled_at") or str(order.get("id")) in cancelled_dashboard_order_ids:
+        raise ValueError("This order is no longer available.")
+    items = order.get("line_items") or []
+    unbooked = [
+        item for item in items if item.get("line_item_id")
+        and int(item.get("fulfillable_quantity", item.get("quantity")) or 0) > 0
+        and str(item.get("tracking_number") or "N/A") == "N/A"
+    ]
+    if not unbooked or any(str(item.get("tracking_number") or "N/A") != "N/A" for item in items):
+        raise ValueError("Only entirely unbooked orders can be booked here. Ask an admin about split shipments.")
+    customer = order.get("customer_details") or {}
+    city = match_trax_city(customer.get("city"), cities)
+    if not city:
+        raise ValueError("The order city could not be matched. Ask an admin to review the address.")
+    payment = str(order.get("financial_status") or "").strip().casefold()
+    if payment not in {"paid", "pending", "unpaid"}:
+        raise ValueError("Ask an admin to confirm the COD for this payment status.")
+    total = parse_money(order.get("current_total_price", order.get("total_price")))
+    return {
+        "order_id": order["id"], "destination_city_id": city["id"],
+        "service_type": data.get("service_type"), "weight": data.get("weight"),
+        "customer_name": customer.get("name"), "customer_phone": customer.get("phone"),
+        "customer_address": customer.get("address"), "cod_amount": 0 if payment == "paid" else total,
+        "parcel_value": total, "replacement_confirmed": data.get("replacement_confirmed") == "yes",
+        "items": [{"line_item_id": item["line_item_id"],
+                   "quantity": int(item.get("fulfillable_quantity", item.get("quantity")) or 0)} for item in unbooked],
+    }
+
+
+@app.get("/employee_portal/work")
+def employee_portal_work():
+    view = request.args.get("view", "picking")
+    if view not in {"picking", "bookings", "shipments", "followup"}:
+        abort(404)
+    query = request.args.get("q", "").strip()[:100].casefold()
+    rows, logs, advice, contacts, status_options = [], [], [], {}, set()
+    error = ""
+    if view == "picking":
+        counts = {}
+        for order in build_pending_orders_mobile_data(include_costs=False):
+            for item in order["items_list"]:
+                if item.get("applied_status") in {"Packed", "Delivered in Lahore", "Cancelled by Employee"}:
+                    continue
+                key = (item.get("item_title") or "Item", str(item.get("variant_id") or ""))
+                group = counts.setdefault(key, {"title": key[0], "image": item.get("item_image"), "quantity": 0, "orders": set()})
+                group["quantity"] += int(item["quantity"] or 0)
+                group["orders"].add(order["order_id"])
+        rows = sorted(counts.values(), key=lambda row: row["title"].casefold())
+    elif view == "bookings":
+        try:
+            cities = fetch_booking_metadata().get("cities", [])
+        except Exception:
+            error = "The courier booking service is unavailable. Try again shortly."
+        booking_history = load_trax_booking_logs()
+        logs = booking_history[:25]
+        booked_ids = {str(selection.get("order_id")) for log in booking_history
+                      for selection in (log.get("shopify_orders") or [{"order_id": log.get("shopify_order_id")}])}
+        for row in build_trax_booking_orders(cities):
+            if row["id"] in booked_ids:
+                continue
+            try:
+                booking = employee_trax_booking_payload({"order_id": row["id"]}, cities)
+            except ValueError as reason:
+                row["booking_error"] = str(reason)
+                row["cod"] = None
+            else:
+                row["cod"] = booking["cod_amount"]
+            rows.append(row)
+    elif view == "shipments":
+        status = request.args.get("status", "")
+        for order in build_employee_portal_orders():
+            for item in order["items"]:
+                bucket = normalize_status_bucket(item.get("status") or order.get("status"))
+                tracking = str(item.get("tracking_number") or "")
+                status_options.add(bucket)
+                if status and bucket != status:
+                    continue
+                if query and query not in f'{order["order_id"]} {tracking} {item["title"]} {order["customer_name"]}'.casefold():
+                    continue
+                rows.append({"number": order["order_id"], "title": item["title"], "quantity": item["quantity"],
+                             "tracking": tracking if tracking != "N/A" else "", "status": bucket, "source": order["source_label"]})
+    else:
+        rows = build_undelivered_order_view(order_details)
+        contacts = load_delivery_followup_contacts([row.get("id") for row in rows])
+        try:
+            async def pending_advice():
+                async with aiohttp.ClientSession() as client:
+                    return visible_shipper_advice_rows(await fetch_pending_shipper_advice(client))
+            advice = asyncio.run(pending_advice())
+        except Exception:
+            error = "Shipper advice is temporarily unavailable."
+    page = max(1, request.args.get("page", 1, type=int))
+    pages = max(1, (len(rows) + 49) // 50)
+    page = min(page, pages)
+    if view != "picking":
+        rows = rows[(page - 1) * 50:page * 50]
+    return render_template("employee_work.html", view=view, rows=rows, logs=logs, advice=advice,
+                           contacts=contacts, outcomes=DELIVERY_CONTACT_OUTCOMES, error=error,
+                           page=page, pages=pages, status_options=sorted(status_options))
+
+
+@app.post("/employee_portal/bookings")
+def employee_book_order():
+    try:
+        with trax_booking_lock:
+            response = submit_trax_bookings([request.form.to_dict()], employee=True)
+        if isinstance(response, tuple):
+            message = response[0].get_json().get("error")
+            flash(message or "Could not book this order.", "error")
+        else:
+            result = response.get_json()["results"][0]
+            if result["success"]:
+                tracking = result["tracking_no"]
+                if not result["shopify_fulfilled"]:
+                    flash(f"Booked as {tracking}. Ask an admin to retry Shopify fulfillment.", "error")
+                else:
+                    flash(f"Booked as {tracking}. The label is in Recent bookings.", "success")
+            else:
+                flash(result.get("error") or "Could not book this order.", "error")
+    except (TypeError, ValueError):
+        flash("Check the booking details and try again.", "error")
+    return redirect(url_for("employee_portal_work", view="bookings"))
+
+
+@app.post("/employee_portal/followup/contact")
+def employee_delivery_contact():
+    data = request.form.to_dict()
+    eligible = build_undelivered_order_view(order_details)
+    if not any(str(order.get("id")) == data.get("order_id") for order in eligible):
+        abort(404)
+    response = record_delivery_contact(data)
+    payload = (response[0] if isinstance(response, tuple) else response).get_json()
+    flash(payload.get("error") or "Contact note saved.", "error" if not payload.get("success") else "success")
+    return redirect(url_for("employee_portal_work", view="followup"))
+
+
+@app.post("/employee_portal/followup/advice")
+def employee_shipper_advice():
+    response = submit_portal_shipper_advice(request.form.to_dict())
+    payload = (response[0] if isinstance(response, tuple) else response).get_json()
+    flash(payload.get("error") or payload.get("message") or "Advice sent.", "error" if not payload.get("success") else "success")
+    return redirect(url_for("employee_portal_work", view="followup"))
+
+
 @app.route("/employee_portal/products")
 def employee_portal_products():
     if not employee_portal_is_authenticated():
         return jsonify({"success": False, "error": "Unauthorized"}), 401
-    return jsonify({"success": True, "products": get_active_shopify_products()})
+    return jsonify({"success": True, "products": get_active_shopify_products(include_costs=False)})
 
 
 @app.route("/employee_portal/create-order", methods=["POST"])
 def employee_portal_create_order():
     if not employee_portal_is_authenticated():
         return jsonify({"success": False, "error": "Unauthorized"}), 401
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
     try:
+        if not admin_portal_is_authenticated():
+            data = employee_catalog_order(data)
         result = create_shopify_employee_order(data)
         try:
             order_details[:] = asyncio.run(getShopifyOrders())
@@ -5290,8 +5542,8 @@ def employee_portal_report():
     allowed_warehouse_tags = {"Azam Market", "Engineer Town"}
     if mode not in {"dispatch", "return"}:
         return jsonify({"success": False, "error": "Invalid report mode."}), 400
-    if not scanned_orders:
-        return jsonify({"success": False, "error": "No scanned orders provided."}), 400
+    if not isinstance(scanned_orders, list) or not 1 <= len(scanned_orders) <= 250:
+        return jsonify({"success": False, "error": "Scan between 1 and 250 orders."}), 400
     if warehouse_tag not in allowed_warehouse_tags:
         return jsonify({"success": False, "error": "Select Azam Market or Engineer Town."}), 400
     tag_name = "Dispatched" if mode == "dispatch" else "Return Received"
@@ -5300,14 +5552,21 @@ def employee_portal_report():
     failed = []
     seen_order_keys = set()
     tagged_by_source = {}
+    authorized_orders = {
+        (order.get("source"), str(order.get("shopify_id") or ""))
+        for order in build_employee_portal_orders()
+    } if not admin_portal_is_authenticated() else None
     for entry in scanned_orders:
+        if not isinstance(entry, dict):
+            skipped_count += 1
+            continue
         source = str(entry.get("source") or "").strip().lower()
         shopify_id = str(entry.get("shopify_id") or "").strip()
         if not source or not shopify_id:
             skipped_count += 1
             continue
         order_key = (source, shopify_id)
-        if order_key in seen_order_keys:
+        if order_key in seen_order_keys or (authorized_orders is not None and order_key not in authorized_orders):
             skipped_count += 1
             continue
         seen_order_keys.add(order_key)
@@ -5371,10 +5630,21 @@ def update_status():
     tracking_number = str(data.get("tracking_number") or "N/A")
     status = str(data.get("status") or "")
     key = f"{order_id}:{tracking_number}"
+    if status not in {"Packed", "Manufactured", "Delivered in Lahore", "Cancelled by Employee"}:
+        return jsonify({"success": False, "error": "Choose a supported order status."}), 400
+    if not admin_portal_is_authenticated():
+        order = find_employee_portal_order(order_id)
+        item_numbers = {str(item.get("tracking_number") or "N/A") for item in (order or {}).get("items", [])}
+        if not order or order_id != str(order.get("order_id")) or tracking_number not in item_numbers:
+            return jsonify({"success": False, "error": "Order item not found."}), 404
+        if status in {"Delivered in Lahore", "Cancelled by Employee"} and (
+            order.get("source") != "shopify" or (status == "Delivered in Lahore" and not is_lahore_city(order.get("customer_city")))
+        ):
+            return jsonify({"success": False, "error": "This order is not eligible for that request."}), 400
     upsert_order_status(key, status)
     response_message = f"Status updated to {status} for {order_id} ({tracking_number})"
 
-    if status == "Delivered in Lahore":
+    if status == "Delivered in Lahore" and admin_portal_is_authenticated():
         matching_order = next((order for order in order_details if normalize_scan_term(order.get("order_num")) == normalize_scan_term(order_id)), None)
         if matching_order and matching_order.get("order_id"):
             try:
@@ -5398,7 +5668,11 @@ def approve_employee_status():
     matching_order = next((order for order in order_details if normalize_scan_term(order.get("order_num")) == normalize_scan_term(order_id)), None)
     if not matching_order:
         return jsonify({"success": False, "error": "Shopify order not found."}), 404
-    resource_id = shopify_id or str(matching_order.get("id") or matching_order.get("shopify_id") or "").strip()
+    resource_id = str(matching_order.get("id") or matching_order.get("shopify_id") or "").strip()
+    if shopify_id and shopify_id != resource_id:
+        return jsonify({"success": False, "error": "Shopify order does not match the approval."}), 400
+    if load_order_statuses().get(key) != requested_status:
+        return jsonify({"success": False, "error": "This request is no longer awaiting approval."}), 409
     if not resource_id:
         return jsonify({"success": False, "error": "Shopify resource ID is missing."}), 404
     try:
@@ -5570,21 +5844,30 @@ def update_product_costs():
         return jsonify({"success": False, "error": str(error)}), 500
 
 
+def safe_admin_destination(candidate):
+    candidate = candidate or ""
+    if candidate.startswith("/") and not candidate.startswith("//") and "\\" not in candidate and not any(ord(c) < 32 for c in candidate):
+        return candidate
+    return ""
+
+
 @app.route("/admin_portal", methods=["GET", "POST"])
 def admin_portal():
     selected = (request.values.get("section") or "dashboard").strip().lower()
     sections = build_admin_mobile_sections()
     if selected not in {section["id"] for section in sections}:
         selected = "dashboard"
+    next_url = safe_admin_destination(request.values.get("next"))
     if request.method == "POST":
         submitted_password = (request.form.get("password") or "").strip()
-        if submitted_password == ADMIN_PORTAL_PASSWORD:
+        if ADMIN_PORTAL_PASSWORD and secrets.compare_digest(submitted_password.encode(), ADMIN_PORTAL_PASSWORD.encode()):
+            session.clear()
             session[ADMIN_PORTAL_SESSION_KEY] = True
             session.permanent = True
-            return redirect(url_for("admin_portal", section=selected))
-        return render_template("admin_portal.html", view="login", login_error="Wrong password. Try again.", sections=sections, selected_section=selected, passkey_available=bool(load_admin_passkeys())), 401
+            return redirect(next_url or url_for("admin_portal", section=selected))
+        return render_template("admin_portal.html", view="login", next_url=next_url, login_error="Wrong password. Try again.", sections=sections, selected_section=selected, passkey_available=bool(load_admin_passkeys())), 401
     if not admin_portal_is_authenticated():
-        return render_template("admin_portal.html", view="login", login_error="", sections=sections, selected_section=selected, passkey_available=bool(load_admin_passkeys()))
+        return render_template("admin_portal.html", view="login", next_url=next_url, login_error="", sections=sections, selected_section=selected, passkey_available=bool(load_admin_passkeys()))
     return render_template("admin_portal.html", view="portal", sections=sections, selected_section=selected, employee_approvals=build_employee_approval_items(), passkey_available=bool(load_admin_passkeys()))
 
 
@@ -5678,9 +5961,10 @@ def admin_passkey_login_verify():
             require_user_verification=True,
         )
         update_admin_passkey_usage(credential_id, verified.new_sign_count)
+        session.clear()
         session[ADMIN_PORTAL_SESSION_KEY] = True
         session.permanent = True
-        return jsonify({"success": True, "redirect": url_for("admin_portal")})
+        return jsonify({"success": True, "redirect": safe_admin_destination(data.get("next")) or url_for("admin_portal")})
     except Exception as error:
         print(f"Admin passkey login failed: {error}")
         return jsonify({"success": False, "error": "Face ID / fingerprint login was not verified."}), 401
@@ -5758,8 +6042,13 @@ def scan_single_order():
 @app.route('/api/scan/load-sheet', methods=['POST'])
 def create_scanned_load_sheet():
     tracking_numbers = (request.get_json(silent=True) or {}).get('tracking_numbers') or []
-    if not isinstance(tracking_numbers, list):
-        return jsonify({'success': False, 'error': 'Invalid tracking-number list'}), 400
+    if not isinstance(tracking_numbers, list) or not 1 <= len(tracking_numbers) <= 250:
+        return jsonify({"success": False, "error": "Scan between 1 and 250 tracking numbers."}), 400
+    tracking_numbers = list(dict.fromkeys(str(number).strip() for number in tracking_numbers))
+    if not admin_portal_is_authenticated():
+        known = {str(item.get("tracking_number") or "") for order in build_employee_portal_orders() for item in order["items"]}
+        if any(number not in known or not is_digidokaan_tracking_number(number) for number in tracking_numbers):
+            return jsonify({"success": False, "error": "A tracking number is not in the staff courier queue."}), 400
     try:
         result = generate_trax_load_sheet(tracking_numbers)
         link = str(result.get('link') or '')
@@ -6261,8 +6550,10 @@ def aabroo_orders():
 @app.route("/aabroo-portal", methods=["GET", "POST"])
 def aabroo_portal():
     if request.method == "POST":
-        if (request.form.get("password") or "").strip() == AABROO_PORTAL_PASSWORD:
-            session[AABROO_PORTAL_SESSION_KEY] = True; session.permanent = True
+        if AABROO_PORTAL_PASSWORD and secrets.compare_digest((request.form.get("password") or "").strip().encode(), AABROO_PORTAL_PASSWORD.encode()):
+            session.clear()
+            session[AABROO_PORTAL_SESSION_KEY] = True
+            session.permanent = True
             return redirect(url_for("aabroo_portal"))
         return render_template("aabroo_portal.html", view="login", login_error="Wrong password. Try again."), 401
     if not session.get(AABROO_PORTAL_SESSION_KEY): return render_template("aabroo_portal.html", view="login", login_error="")

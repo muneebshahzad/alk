@@ -6,6 +6,13 @@ from unittest.mock import AsyncMock, patch
 import main
 
 
+def admin_client():
+    client = main.app.test_client()
+    with client.session_transaction() as browser:
+        browser[main.ADMIN_PORTAL_SESSION_KEY] = True
+    return client
+
+
 class PaymentsPageTests(unittest.TestCase):
     def test_cheque_allocation_columns_and_csv_use_same_snapshot(self):
         paid = {"muneeb": 4000, "split": 2000, "unmatched": 100, "total": 6100,
@@ -19,8 +26,8 @@ class PaymentsPageTests(unittest.TestCase):
                      "partnership": {"start": "2026-12-16", "muneeb_percent": "50"}}
         state = {"dashboard": dashboard, "running": False, "error": "", "retry_at": float("inf")}
         with patch.object(main, "payment_refresh_state", state):
-            client = main.app.test_client()
-            html = client.get("/payments").get_data(as_text=True)
+            client = admin_client()
+            html = client.get("/payments?view=cheques").get_data(as_text=True)
             review_html = client.get("/payments?view=review").get_data(as_text=True)
             exported = client.get("/payments/cheques.csv")
         self.assertIn("Muneeb’s Share", html)
@@ -36,13 +43,41 @@ class PaymentsPageTests(unittest.TestCase):
         state = {"dashboard": {"cards": [], "shipments": rows, "cheques": []},
                  "running": False, "error": "", "retry_at": float("inf")}
         with patch.object(main, "payment_refresh_state", state):
-            client = main.app.test_client()
-            first = client.get("/payments").get_data(as_text=True)
+            client = admin_client()
+            first = client.get("/payments?view=shipments").get_data(as_text=True)
             second = client.get("/payments?page=2").get_data(as_text=True)
             search = client.get("/payments?q=long-cheque-id-00000057&courier=Delivered&payment=paid").get_data(as_text=True)
+        self.assertIn(">10000</td>", first)
         self.assertNotIn(">10057</td>", first)
         self.assertIn(">10057</td>", second)
         self.assertIn("1 matching shipments", search)
+
+    def test_cost_breakdown_uses_the_same_deductions_as_the_ledger(self):
+        ledger = [
+            {"tracking_no": "10001", "order_status": "Delivered", "price": 1000,
+             "payment_type": "COD", "amount": 1000},
+            {"tracking_no": "10001", "payment_type": "DC", "sub_amount": -120},
+            {"tracking_no": "10001", "payment_type": "SALES TAX", "sub_amount": -20},
+            {"tracking_no": "10002", "order_status": "Returned", "price": 500,
+             "payment_type": "DC", "sub_amount": -40},
+            {"tracking_no": "10002", "payment_type": "OC", "amount": -12},
+        ]
+        dashboard = main.build_digidokaan_payment_dashboard({"ledger": {"data": ledger}})
+        state = {"dashboard": dashboard, "running": False, "error": "", "retry_at": float("inf")}
+        with patch.object(main, "payment_refresh_state", state):
+            client = admin_client()
+            costs = client.get("/payments?view=costs").get_data(as_text=True)
+            returned = client.get("/payments?view=costs&courier=Returned").get_data(as_text=True)
+            linked = client.get("/payments?view=shipments&charge=OC&courier=Returned").get_data(as_text=True)
+        self.assertIn("PKR 192.00", costs)
+        self.assertIn("19.20%", costs)
+        self.assertIn("14.00%", costs)
+        self.assertIn("Sales tax withheld", costs)
+        self.assertNotIn("Sales tax withheld", returned)
+        self.assertIn("Other charges", returned)
+        self.assertIn("10002</td>", linked)
+        self.assertNotIn("10001</td>", linked)
+        self.assertIn("PKR 12.00", linked)
 
     def test_saved_verified_snapshot_survives_restart_and_failed_refresh(self):
         state = {"dashboard": None, "running": True, "error": "", "retry_at": 0.0}
@@ -56,7 +91,7 @@ class PaymentsPageTests(unittest.TestCase):
             main.app.logger, level="ERROR"
         ):
             main.refresh_payment_dashboard()
-            html = main.app.test_client().get("/payments").data
+            html = admin_client().get("/payments").data
         self.assertIn(b"08 Dec 2026, 12:00 PKT", html)
         self.assertIn(b"Showing the last successful refresh", html)
 
@@ -91,7 +126,7 @@ class PaymentsPageTests(unittest.TestCase):
             main, "fetch_digidokaan_payments", AsyncMock(side_effect=TimeoutError)
         ), self.assertLogs(main.app.logger, level="ERROR"):
             main.refresh_payment_dashboard()
-        response = main.app.test_client()
+        response = admin_client()
         with patch.object(main, "payment_refresh_state", state):
             html = response.get("/payments").data
         self.assertIn(b"Settlement data is incomplete or unavailable", html)
@@ -100,7 +135,7 @@ class PaymentsPageTests(unittest.TestCase):
     def test_slow_refresh_starts_once_and_serves_last_success_on_failure(self):
         state = {"dashboard": None, "running": False, "error": "", "retry_at": 0.0}
         dashboard = {"cards": [], "cheques": [], "shipments": []}
-        client = main.app.test_client()
+        client = admin_client()
         with patch.object(main, "payment_refresh_state", state):
             with patch.object(main.threading, "Thread") as worker:
                 response = client.get("/payments")
@@ -111,12 +146,12 @@ class PaymentsPageTests(unittest.TestCase):
 
             with patch.object(main, "load_payment_dashboard", AsyncMock(return_value=dashboard)):
                 main.refresh_payment_dashboard()
-            self.assertIn(b"Shipment payment ledger", client.get("/payments").data)
+            self.assertIn(b"Shipment payment ledger", client.get("/payments?view=shipments").data)
 
             with patch.object(main, "load_payment_dashboard", AsyncMock(side_effect=TimeoutError)):
                 with self.assertLogs(main.app.logger, level="ERROR"):
                     main.refresh_payment_dashboard()
-            response = client.get("/payments")
+            response = client.get("/payments?view=shipments")
             self.assertEqual(response.status_code, 200)
             self.assertIn(b"Showing the last successful refresh", response.data)
             self.assertIn(b"Shipment payment ledger", response.data)
