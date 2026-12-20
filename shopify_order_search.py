@@ -1,5 +1,6 @@
 """Read-only Shopify lookups for orders outside the dashboard's current view."""
 
+from collections import defaultdict
 import re
 import unicodedata
 
@@ -37,6 +38,30 @@ CUSTOMER_PHONE_SEARCH_QUERY = """query DashboardPhoneSearch($search: String!) {
   }
 }
 """ + ORDER_SEARCH_QUERY[ORDER_SEARCH_QUERY.index("fragment "):]
+
+ORDER_CARD_QUERY = """query DashboardOrderCards($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on Order {
+      legacyResourceId
+      tags
+      displayFinancialStatus
+      currentTotalPriceSet { shopMoney { amount currencyCode } }
+      shippingAddress { address1 address2 }
+      billingAddress { address1 address2 }
+      lineItems(first: 40) {
+        nodes { id name quantity image { url } }
+      }
+      fulfillments(first: 5) {
+        status
+        displayStatus
+        trackingInfo(first: 1) { number company }
+        fulfillmentLineItems(first: 40) {
+          nodes { quantity lineItem { id } }
+        }
+      }
+    }
+  }
+}"""
 
 ORDER_ID = re.compile(r"(?:gid://shopify/Order/|https://admin\.shopify\.com/store/[\w-]+/orders/)([0-9]+)(?:[/?#].*)?", re.I)
 PHONE_FORMAT = re.compile(r"\+?[0-9().\s-]+")
@@ -158,6 +183,7 @@ def search_shopify_orders(term):
         names = _order_names(order)
         phones = _order_phones(order)
         summaries[order["legacyResourceId"]] = {
+            "id": str(order["legacyResourceId"]),
             "name": order["name"],
             "created_at": order["createdAt"],
             "status": "Cancelled" if order["cancelledAt"] else order["displayFulfillmentStatus"].replace("_", " ").title(),
@@ -167,3 +193,69 @@ def search_shopify_orders(term):
             "city": (order.get("shippingAddress") or {}).get("city") or "",
         }
     return sorted(summaries.values(), key=lambda order: order["created_at"], reverse=True)[:20]
+
+def load_shopify_order_cards(matches):
+    """Enrich only matched orders, in small batches to bound GraphQL query cost."""
+    cards = []
+    for offset in range(0, len(matches), 3):
+        batch = matches[offset:offset + 3]
+        nodes = _query_shopify(ORDER_CARD_QUERY, ids=[f'gid://shopify/Order/{row["id"]}' for row in batch])["nodes"]
+        by_id = {str(node["legacyResourceId"]): node for node in nodes if node}
+        cards.extend(_build_order_card(match, by_id[match["id"]]) for match in batch if match["id"] in by_id)
+    return cards
+
+
+def _build_order_card(match, order):
+    shipments = defaultdict(list)
+    for fulfillment in order["fulfillments"]:
+        if fulfillment["status"] in {"CANCELLED", "ERROR", "FAILURE"}:
+            continue
+        tracking = next(iter(fulfillment["trackingInfo"]), {})
+        for shipment in fulfillment["fulfillmentLineItems"]["nodes"]:
+            shipments[shipment["lineItem"]["id"]].append({
+                "quantity": shipment["quantity"],
+                "status": (fulfillment["displayStatus"] or "Fulfilled").replace("_", " ").title(),
+                "tracking_number": tracking.get("number") or "",
+                "courier_name": tracking.get("company") or "",
+            })
+
+    items = []
+    for item in order["lineItems"]["nodes"]:
+        product = {
+            "product_title": item["name"],
+            "image_src": (item["image"] or {}).get("url") or "",
+        }
+        tracked = shipments[item["id"]]
+        items.extend({**product, **line} for line in tracked)
+        remaining = item["quantity"] - sum(line["quantity"] for line in tracked)
+        if remaining > 0:
+            status = "Un-Booked" if match["status"] in {"Unfulfilled", "Partial"} else match["status"]
+            items.append({**product, "quantity": remaining, "status": status, "tracking_number": ""})
+
+    address = order["shippingAddress"] or order["billingAddress"] or {}
+    amount = order["currentTotalPriceSet"]["shopMoney"]
+    statuses = {item["status"] for item in items}
+    if match["status"] == "Cancelled":
+        status = "Cancelled"
+    elif len(statuses) == 1:
+        status = next(iter(statuses))
+    else:
+        status = "Mixed Status" if statuses else match["status"]
+
+    return {
+        "id": "live-" + match["id"],
+        "order_id": match["name"].lstrip("#"),
+        "created_at": match["created_at"],
+        "status": status,
+        "total_price": amount["amount"],
+        "currency": amount["currencyCode"],
+        "financial_status": (order["displayFinancialStatus"] or "").replace("_", " ").title(),
+        "customer_details": {
+            "name": match["customer"],
+            "phone": match["phone"],
+            "city": match["city"],
+            "address": ", ".join(part for part in (address.get("address1"), address.get("address2")) if part),
+        },
+        "tags": order["tags"],
+        "line_items": items,
+    }

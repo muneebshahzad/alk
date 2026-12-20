@@ -69,3 +69,38 @@ def test_search_access(role, status):
             search.assert_called_once_with("#981921100")
         else:
             search.assert_not_called()
+
+
+@pytest.mark.parametrize("owner", [False, True])
+def test_live_search_renders_shared_order_card_and_preview_data(owner):
+    match = {
+        "id": "1234567890000", "name": "#981921100", "created_at": "2026-01-02",
+        "status": "Cancelled", "customer": "Test Customer", "phone": "03001234567", "city": "Lahore",
+    }
+    item = {"id": "gid://shopify/LineItem/1", "name": "Sample shawl", "quantity": 1,
+            "image": {"url": "https://cdn.shopify.com/sample.jpg"}}
+    detail = {
+        "legacyResourceId": match["id"], "tags": ["Replacement"], "displayFinancialStatus": "VOIDED",
+        "currentTotalPriceSet": {"shopMoney": {"amount": "0.00", "currencyCode": "PKR"}},
+        "shippingAddress": {"address1": "Test street", "address2": "Test apartment"},
+        "billingAddress": None, "lineItems": {"nodes": [item]}, "fulfillments": [],
+    }
+    client = main.app.test_client()
+    with client.session_transaction() as session:
+        session[main.ADMIN_PORTAL_SESSION_KEY if owner else main.EMPLOYEE_PORTAL_SESSION_KEY] = True
+    with patch.object(main, "search_shopify_orders", return_value=[match]), patch(
+        "shopify_order_search._query_shopify", return_value={"nodes": [detail]},
+    ):
+        response = client.post("/api/orders/shopify-search", json={"query": "#981921100"})
+    assert response.status_code == 200
+    order = response.json["orders"][0]
+    html = response.json["cards_html"]
+    assert order["status"] == "Cancelled"
+    assert order["line_items"][0]["product_title"] == "Sample shawl"
+    assert 'class="card" id="order-card-live-1234567890000"' in html
+    assert "Test street, Test apartment" in html
+    assert 'src="https://cdn.shopify.com/sample.jpg"' in html
+    assert "View Order" in html
+    assert "Mark As" not in html
+    assert 'type="checkbox"' not in html
+    assert ("https://admin.shopify.com" in html) is owner

@@ -6,7 +6,9 @@ class DashboardOrderPreviewTemplateTests(unittest.TestCase):
     def test_shopify_cards_include_shared_style_order_preview(self):
         template = (Path(__file__).parents[1] / "templates" / "track.html").read_text()
 
-        self.assertIn("openDashboardOrderPreview('{{ order.id }}')", template)
+        card = (Path(__file__).parents[1] / "templates" / "shopify_order_card.html").read_text()
+        self.assertIn("{% include 'shopify_order_card.html' %}", template)
+        self.assertIn("openDashboardOrderPreview('{{ order.id }}')", card)
         self.assertIn('id="dashboardOrderPreview"', template)
         self.assertIn("items.map(item=>", template)
         self.assertIn("object-fit:contain!important", template)

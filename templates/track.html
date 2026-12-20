@@ -276,14 +276,8 @@
     .shipper-advice-actions { grid-column: 1 / -1; width:100%; }
     .shipper-advice-btns { justify-content:stretch; }
   }
-  .shopify-search-results { margin: 12px 14px; padding: 14px; background: white; border: 1px solid #dce0ef; border-radius: 12px; }
-  .shopify-search-results h2 { margin: 0 0 8px; font-size: 14px; }
-  .shopify-search-results p { margin: 0; color: #656979; font-size: 13px; }
-  .shopify-search-results ul { padding: 0; margin: 0; list-style: none; }
-  .shopify-search-results li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 8px 0; font-size: 13px; }
-  .shopify-search-results li + li { border-top: 1px solid #eef0f6; }
-  .shopify-search-results li strong { color: #4e73df; }
-  .shopify-search-results li span { color: #656979; }
+  #shopifySearchResults:not([hidden]) { display:flex; }
+  .shopify-lookup-status { margin: 4px 14px 10px; color: #656979; font-size: 13px; }
 </style>
 
 <div style="display:flex;flex-direction:column;height:100%;overflow:hidden;">
@@ -357,8 +351,6 @@
 
   <!-- Scrollable body -->
   <div style="flex:1;overflow:auto;" id="mainScroll">
-    <section class="shopify-search-results" id="shopifySearchResults" aria-live="polite" aria-label="Shopify results" hidden></section>
-
     <!-- Filter pills + Refresh -->
     <div class="filter-strip">
       {% for f in ['All','Booked','Un-Booked','Out For Delivery','Delivered','Need Attention','Being Return','RETURNED TO SHIPPER'] %}
@@ -442,219 +434,13 @@
 
     <div style="padding:0 14px;display:flex;flex-direction:column;gap:10px;" class="order-card-list" id="shopifyOrderList">
       {% for order in order_details %}
-      {% set item0 = order.line_items[0] if order.line_items else {} %}
-      {% set name  = item0.get('name') or order.customer_details.get('name') or '' %}
-      {% set city  = item0.get('city') or order.customer_details.get('city') or '' %}
-      {% set phone = item0.get('phone') or order.customer_details.get('phone') or '' %}
-      {% set addr  = order.customer_details.get('address') or item0.get('address') or '' %}
-      {% set s = order.status or '' %}
-      {% set wa_phone = phone | replace('+','') %}
-
-      {% if s == 'Booked' %}{% set badge_cls = 'sb-booked' %}{% set dot_col = '#4e73df' %}
-      {% elif s == 'Un-Booked' %}{% set badge_cls = 'sb-unbooked' %}{% set dot_col = '#aaa' %}
-      {% elif s == 'Delivered' %}{% set badge_cls = 'sb-delivered' %}{% set dot_col = '#1cc88a' %}
-      {% elif s == 'Partially Delivered' %}{% set badge_cls = 'sb-partial' %}{% set dot_col = '#f6c23e' %}
-      {% elif s == 'Out For Delivery' %}{% set badge_cls = 'sb-ofd' %}{% set dot_col = '#f6c23e' %}
-      {% elif s == 'Need Attention' %}{% set badge_cls = 'sb-attention' %}{% set dot_col = '#f6c23e' %}
-      {% elif s in ['Mixed Status', 'Arrived at TCS Facility'] %}{% set badge_cls = 'sb-mixed' %}{% set dot_col = '#36b9cc' %}
-      {% else %}{% set badge_cls = 'sb-return' %}{% set dot_col = '#e74a3b' %}{% endif %}
-
-      <div class="card" id="order-card-{{ order.id }}"
-           data-status="{{ s }}"
-           data-financial-status="{{ order.financial_status or 'Pending' }}"
-           data-phone="{{ phone }}"
-           data-search="{{ order.id }} {{ order.order_id }} {{ s }} {{ order.financial_status or 'Pending' }} {{ name }} {{ city }} {{ phone }} {{ addr }} {% for tag in order.tags %}{{ tag }} {% endfor %}{% for i in order.line_items %}{{ i.product_title }} {{ i.tracking_number }} {{ i.status }} {% endfor %}">
-
-        <!-- Header: checkbox | order# | date | status | amount -->
-        <div class="card-head">
-          <label class="cb-wrap" onclick="event.stopPropagation()">
-            <input type="checkbox" onchange="toggleSelect('{{ order.id }}')"/>
-            <div class="cb-box"></div>
-          </label>
-          <div>
-            <a class="card-id" href="{{ order.order_link }}" target="_blank">#{{ order.order_id }}</a>
-            <div class="card-date">{{ order.created_at[:10] }}</div>
-          </div>
-          <div class="ch-spacer"></div>
-          <span class="sbadge {{ badge_cls }} order-status-badge">
-            <svg width="6" height="6" viewBox="0 0 6 6"><circle cx="3" cy="3" r="3" fill="{{ dot_col }}"/></svg>
-            {{ s or 'Un-Booked' }}
-          </span>
-          <span class="card-amount">{{ order.total_price|float|int|format_number }}<span class="card-amount-cur">PKR</span></span>
-        </div>
-
-        <!-- Body: products | desktop-info | desktop-actions -->
-        <div class="card-body">
-
-          <!-- Product thumbnails -->
-          <div class="products">
-            {% for item in order.line_items %}
-            <div class="product">
-              <div class="product-img">
-                {% if item.image_src and item.image_src != 'None' %}<img src="{{ item.image_src }}" alt="">{% else %}📦{% endif %}
-              </div>
-              <div class="product-name" title="{{ item.product_title }}">{{ item.product_title }}</div>
-              <div class="product-qty">×{{ item.quantity }}</div>
-              {% if item.tracking_number and item.tracking_number != 'N/A' %}
-              <a class="product-track {% if item.courier_name == 'Leopards' or item.tracking_number[:2]|upper == 'LE' %}leopards{% endif %}" href="{{ item.tracking_url or ('/track/' ~ item.tracking_number) }}" target="_blank" rel="noopener">
-                {% if item.courier_name == 'Leopards' or item.tracking_number[:2]|upper == 'LE' %}Leopards · {% endif %}{{ item.tracking_number }}
-              </a>
-              {% else %}
-              <span class="product-notrack">No tracking</span>
-              {% endif %}
-              <span class="product-status {{ 'sb-delivered' if item.status|default('') == 'Delivered' else 'sb-return' if 'RETURN' in item.status|default('')|upper or 'UNDELIVERED' in item.status|default('')|upper else 'sb-ofd' if 'OUT FOR DELIVERY' in item.status|default('')|upper else 'sb-attention' if 'CONTACTING CONSIGNEE' in item.status|default('')|upper or 'MOVED TO ORIGIN BRANCH' in item.status|default('')|upper else 'sb-booked' }}">{{ item.status or 'Un-Booked' }}</span>
-            </div>
-            {% endfor %}
-          </div>
-
-          <!-- Desktop: customer info -->
-          <div class="desktop-info">
-            <div class="info-block">
-              {% if name %}
-              <div class="info-row">
-                <span class="info-lbl">Customer</span>
-                <span class="info-val" style="font-weight:600">{{ name }}{% if city %}, <span style="font-weight:400;color:#8a8b96">{{ city }}</span>{% endif %}</span>
-              </div>
-              {% endif %}
-              {% if phone %}
-              <div class="info-row">
-                <span class="info-lbl">Phone</span>
-                <span class="info-val" style="font-family:'DM Mono',monospace;color:#4e73df">{{ phone }}</span>
-              </div>
-              {% endif %}
-              {% if addr %}
-              <div class="info-row">
-                <span class="info-lbl">Address</span>
-                <span class="info-val" style="color:#8a8b96;font-size:10px">📍 {{ addr }}</span>
-              </div>
-              {% endif %}
-              {% if order.tags %}
-              <div class="info-row">
-                <span class="info-lbl">Tags</span>
-                <span class="info-val">
-                  <div class="tags-wrap" data-tags-for="{{ order.id }}">
-                    {% for tag in order.tags %}<span class="tag-badge" style="{{ tag_style(tag) }}">{{ tag }}</span>{% endfor %}
-                  </div>
-                </span>
-              </div>
-              {% endif %}
-              <div class="info-row">
-                <span class="info-lbl">Payment</span>
-                <span class="info-val">{{ order.financial_status or 'Pending' }}</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Desktop: action buttons -->
-          <div class="desktop-actions">
-            <button class="view-order-btn" type="button" onclick="openDashboardOrderPreview('{{ order.id }}')">View Order</button>
-            <div class="mark-as-wrap">
-              <button class="mark-as-btn" onclick="toggleDD(event,'dta-{{ order.id }}')">
-                Mark As <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="dropdown-menu" id="dta-{{ order.id }}" style="top:110%;right:0;left:auto;">
-                <button class="dd-item" onclick="markOrder('{{ order.id }}','Delivered');closeDD()">✅ Delivered</button>
-                <button class="dd-item danger" onclick="markOrder('{{ order.id }}','Returned');closeDD()">↩ Returned</button>
-                <button class="dd-item danger" onclick="markOrder('{{ order.id }}','Cancelled');closeDD()">✕ Cancelled</button>
-                <button class="dd-item" onclick="markOrder('{{ order.id }}','Confirmed');closeDD()">✓ Confirmed</button>
-                <button class="dd-item" onclick="markOrder('{{ order.id }}','Call Not Attended');closeDD()">📵 Call Not Attended</button>
-              </div>
-            </div>
-            {% if phone %}
-            <a class="icon-btn" href="tel:{{ phone }}" title="Call">📞</a>
-            <div class="mark-as-wrap">
-              <button class="icon-btn" onclick="toggleDD(event,'dtw-{{ order.id }}')" title="WhatsApp">💬</button>
-              <div class="dropdown-menu" id="dtw-{{ order.id }}" style="top:110%;right:0;left:auto;">
-                <a class="dd-item" href="https://wa.me/{{ wa_phone }}?text={{ ('Hello ' ~ name ~ ', Your order#' ~ order.order_id ~ ' from TheAlkaramat.com has been dispatched and is expected to be delivered in 3-7 working days.') | urlencode }}" target="_blank">📦 Dispatch Message</a>
-                <a class="dd-item" href="https://wa.me/{{ wa_phone }}?text={{ ('Hello ' ~ name ~ ', Your order#' ~ order.order_id ~ ' from TheAlkaramat.com has been delayed. We are trying our best to deliver it as early as possible.') | urlencode }}" target="_blank">⏳ Delay Message</a>
-                <a class="dd-item" href="https://wa.me/{{ wa_phone }}?text={{ ('Hello ' ~ name ~ ', Our courier attempted delivery of order#' ~ order.order_id ~ ' but the address was closed. Please let us know when to re-arrange delivery.') | urlencode }}" target="_blank">🏠 Address Closed</a>
-                <a class="dd-item" href="https://wa.me/{{ wa_phone }}?text={{ ('Hello ' ~ name ~ ', We were told order#' ~ order.order_id ~ ' was refused. Let us know if you would still like to receive it.') | urlencode }}" target="_blank">🚫 Refused Message</a>
-                <a class="dd-item" href="https://wa.me/{{ wa_phone }}?text={{ ('Hello ' ~ name ~ ', Your order#' ~ order.order_id ~ ' from TheAlkaramat.com was delivered recently. We would love your feedback.') | urlencode }}" target="_blank">⭐ Feedback</a>
-              </div>
-            </div>
-            {% endif %}
-          </div>
-        </div><!-- /card-body -->
-
-        <!-- Mobile: expandable detail -->
-        <div class="mobile-detail" id="md-{{ order.id }}">
-          <div class="info-block">
-            {% if name %}
-            <div class="info-row">
-              <span class="info-lbl">Customer</span>
-              <span class="info-val" style="font-weight:600">{{ name }}{% if city %}, <span style="font-weight:400;color:#8a8b96">{{ city }}</span>{% endif %}</span>
-            </div>
-            {% endif %}
-            {% if phone %}
-            <div class="info-row"><span class="info-lbl">Phone</span><span class="info-val" style="font-family:'DM Mono',monospace;color:#4e73df">{{ phone }}</span></div>
-            {% endif %}
-            {% if addr %}
-            <div class="info-row"><span class="info-lbl">Address</span><span class="info-val" style="color:#8a8b96;font-size:10px">📍 {{ addr }}</span></div>
-            {% endif %}
-            {% if order.tags %}
-            <div class="info-row">
-              <span class="info-lbl">Tags</span>
-              <span class="info-val"><div class="tags-wrap" data-tags-for="{{ order.id }}">{% for tag in order.tags %}<span class="tag-badge" style="{{ tag_style(tag) }}">{{ tag }}</span>{% endfor %}</div></span>
-            </div>
-            {% endif %}
-            <div class="info-row"><span class="info-lbl">Payment</span><span class="info-val">{{ order.financial_status or 'Pending' }}</span></div>
-          </div>
-          <!-- Per-item detail with email -->
-          {% for item in order.line_items %}
-          <div class="detail-item">
-            <div class="detail-item-img">
-              {% if item.image_src and item.image_src != 'None' %}<img src="{{ item.image_src }}" alt="">{% else %}📦{% endif %}
-            </div>
-            <div style="flex:1;min-width:0;">
-              <div class="detail-item-name" title="{{ item.product_title }}">{{ item.product_title }}</div>
-              <div class="detail-item-qty">Qty: {{ item.quantity }}</div>
-            </div>
-            {% if item.tracking_number and item.tracking_number != 'N/A' %}
-            <a href="{{ item.tracking_url or ('/track/' ~ item.tracking_number) }}" target="_blank" rel="noopener" style="font-family:'DM Mono',monospace;font-size:9px;color:{% if item.courier_name == 'Leopards' or item.tracking_number[:2]|upper == 'LE' %}#0a5c6e{% else %}#3a3b45{% endif %};background:{% if item.courier_name == 'Leopards' or item.tracking_number[:2]|upper == 'LE' %}#e6f6f8{% else %}#e8eaef{% endif %};padding:2px 6px;border-radius:3px;text-decoration:none;white-space:nowrap;">{% if item.courier_name == 'Leopards' or item.tracking_number[:2]|upper == 'LE' %}Leopards · {% endif %}{{ item.tracking_number }}</a>
-            {% endif %}
-            {{ status_badge(item.status) }}
-          </div>
-          {% endfor %}
-        </div><!-- /mobile-detail -->
-
-        <!-- Mobile actions (right-aligned) -->
-        <div class="mobile-actions">
-          <button class="view-order-btn" type="button" onclick="openDashboardOrderPreview('{{ order.id }}')">View Order</button>
-          <button class="mobile-expand" id="exp-{{ order.id }}" onclick="toggleMobile('{{ order.id }}')" title="Details">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 4L6 8L10 4" stroke="#8a8b96" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-          <div class="mark-as-wrap">
-            <button class="mark-as-btn" onclick="toggleDD(event,'mba-{{ order.id }}')">
-              Mark As <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-            <div class="dropdown-menu" id="mba-{{ order.id }}">
-              <button class="dd-item" onclick="markOrder('{{ order.id }}','Delivered');closeDD()">✅ Delivered</button>
-              <button class="dd-item danger" onclick="markOrder('{{ order.id }}','Returned');closeDD()">↩ Returned</button>
-              <button class="dd-item danger" onclick="markOrder('{{ order.id }}','Cancelled');closeDD()">✕ Cancelled</button>
-              <button class="dd-item" onclick="markOrder('{{ order.id }}','Confirmed');closeDD()">✓ Confirmed</button>
-              <button class="dd-item" onclick="markOrder('{{ order.id }}','Call Not Attended');closeDD()">📵 Call Not Attended</button>
-            </div>
-          </div>
-          {% if phone %}
-          <a class="icon-btn" href="tel:{{ phone }}" title="Call">📞</a>
-          <div class="mark-as-wrap">
-            <button class="icon-btn" onclick="toggleDD(event,'mbw-{{ order.id }}')" title="WhatsApp">💬</button>
-            <div class="dropdown-menu" id="mbw-{{ order.id }}">
-              <a class="dd-item" href="https://wa.me/{{ wa_phone }}?text={{ ('Hello ' ~ name ~ ', Your order#' ~ order.order_id ~ ' from TheAlkaramat.com has been dispatched and is expected to be delivered in 3-7 working days.') | urlencode }}" target="_blank">📦 Dispatch Message</a>
-              <a class="dd-item" href="https://wa.me/{{ wa_phone }}?text={{ ('Hello ' ~ name ~ ', Your order#' ~ order.order_id ~ ' from TheAlkaramat.com has been delayed. We are trying our best to deliver it as early as possible.') | urlencode }}" target="_blank">⏳ Delay Message</a>
-              <a class="dd-item" href="https://wa.me/{{ wa_phone }}?text={{ ('Hello ' ~ name ~ ', Our courier attempted delivery of order#' ~ order.order_id ~ ' but the address was closed. Please let us know when to re-arrange delivery.') | urlencode }}" target="_blank">🏠 Address Closed</a>
-              <a class="dd-item" href="https://wa.me/{{ wa_phone }}?text={{ ('Hello ' ~ name ~ ', We were told order#' ~ order.order_id ~ ' was refused. Let us know if you would still like to receive it.') | urlencode }}" target="_blank">🚫 Refused Message</a>
-              <a class="dd-item" href="https://wa.me/{{ wa_phone }}?text={{ ('Hello ' ~ name ~ ', Your order#' ~ order.order_id ~ ' from TheAlkaramat.com was delivered recently. We would love your feedback.') | urlencode }}" target="_blank">⭐ Feedback</a>
-            </div>
-          </div>
-          {% endif %}
-        </div><!-- /mobile-actions -->
-
-      </div><!-- /card -->
+      {% include 'shopify_order_card.html' %}
       {% else %}
-      <div style="text-align:center;padding:40px 0;color:#858796;font-size:13px;">No orders loaded yet. Data refreshes 30 seconds after startup.</div>
+      <div id="shopifyOrdersEmpty" style="text-align:center;padding:40px 0;color:#858796;font-size:13px;">No orders loaded yet. Data refreshes 30 seconds after startup.</div>
       {% endfor %}
     </div><!-- /shopifyOrderList -->
+    <p class="shopify-lookup-status" id="shopifyLookupStatus" role="status" hidden></p>
+    <div style="padding:0 14px;flex-direction:column;gap:10px;" class="order-card-list" id="shopifySearchResults" hidden></div>
 
     <div id="daraz-orders" style="padding:20px 14px 8px;display:flex;align-items:center;gap:8px;">
       <div style="width:24px;height:24px;border-radius:6px;background:#f85c2c;display:flex;align-items:center;justify-content:center;font-size:12px;">🛒</div>
@@ -747,11 +533,13 @@
 {% block extra_js %}
 <script>
 const ORDER_DATA = {{ order_details | tojson }};
+let liveOrders = [];
 
 function escapeDashboardHtml(value){return String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))}
 
 async function openDashboardOrderPreview(orderId){
-  const order=ORDER_DATA.find(row=>String(row.id)===String(orderId));
+  const order = (String(orderId).startsWith('live-') ? liveOrders : ORDER_DATA)
+    .find(row => String(row.id) === String(orderId));
   if(!order){showToast('Order details are unavailable');return}
   const items=order.line_items||[];
   const first=items[0]||{};
@@ -759,7 +547,7 @@ async function openDashboardOrderPreview(orderId){
   const details={name:first.name||customer.name||'Customer',phone:first.phone||customer.phone||'',city:first.city||customer.city||'',address:customer.address||first.address||''};
   const products=document.getElementById('dashboardPreviewProducts');
   document.getElementById('dashboardPreviewTitle').textContent=`#${order.order_id||'Order'}`;
-  document.getElementById('dashboardPreviewMeta').textContent=`${String(order.created_at||'').slice(0,10)} • ${order.financial_status||'Payment status unavailable'} • PKR ${Number(order.total_price||0).toLocaleString()}`;
+  document.getElementById('dashboardPreviewMeta').textContent=`${String(order.created_at||'').slice(0,10)} • ${order.financial_status||'Payment status unavailable'} • ${order.currency || 'PKR'} ${Number(order.total_price||0).toLocaleString()}`;
   products.classList.toggle('single',items.length===1);
   products.innerHTML=items.map(item=>`<article class="order-preview-product"><div class="order-preview-image">${item.image_src&&item.image_src!=='None'?`<img src="${escapeDashboardHtml(item.image_src)}" alt="">`:'Product'}</div><div class="order-preview-product-copy"><div class="order-preview-product-title">${escapeDashboardHtml(item.product_title||'Product')}</div><div class="order-preview-product-meta">Qty ${Number(item.quantity||0)} • ${escapeDashboardHtml(item.status||'Awaiting courier update')}${item.tracking_number&&item.tracking_number!=='N/A'?` • ${escapeDashboardHtml(item.tracking_number)}`:''}</div></div></article>`).join('')||'<div class="timeline-empty">No products found.</div>';
   document.getElementById('dashboardPreviewCustomer').innerHTML=[['Customer',details.name],['Phone',details.phone],['City',details.city],['Address',details.address]].map(([label,value])=>`<div class="order-preview-info"><span>${label}</span><strong>${escapeDashboardHtml(value||'—')}</strong></div>`).join('');
@@ -1161,15 +949,13 @@ function scheduleShopifyLookup(query, immediate) {
   clearTimeout(liveSearchTimer);
   liveSearchController?.abort();
   const panel = document.getElementById('shopifySearchResults');
-  panel.hidden = !query;
+  panel.hidden = true;
   panel.replaceChildren();
+  liveOrders = [];
+  const message = document.getElementById('shopifyLookupStatus');
+  message.hidden = !query;
+  message.textContent = query ? 'Searching Shopify…' : '';
   if (!query) return;
-
-  const heading = document.createElement('h2');
-  heading.textContent = 'Live Shopify results';
-  const message = document.createElement('p');
-  message.textContent = 'Searching Shopify…';
-  panel.append(heading, message);
   liveSearchTimer = setTimeout(async () => {
     const controller = new AbortController();
     liveSearchController = controller;
@@ -1192,19 +978,11 @@ function scheduleShopifyLookup(query, immediate) {
         message.textContent = 'No matching orders found in Shopify. Older orders may be outside this connection’s history.';
         return;
       }
-      message.textContent = 'Matches outside the current view. Up to 20 recent results.';
-      const results = document.createElement('ul');
-      for (const order of data.orders) {
-        const row = document.createElement('li');
-        const title = document.createElement('strong');
-        title.textContent = order.name;
-        const details = document.createElement('span');
-        details.textContent = [order.created_at.slice(0, 10), order.status, order.customer, order.phone, order.city]
-          .filter(Boolean).join(' · ');
-        row.append(title, details);
-        results.append(row);
-      }
-      panel.append(results);
+      liveOrders = data.orders;
+      panel.innerHTML = data.cards_html;
+      panel.hidden = false;
+      document.getElementById('shopifyCount').textContent = liveOrders.length;
+      message.hidden = true;
     } catch (error) {
       if (!controller.signal.aborted) message.textContent = 'Shopify search is temporarily unavailable. Try again.';
     }
@@ -1234,9 +1012,11 @@ function applyFilterSearch(immediate = false) {
     card.style.display = show ? '' : 'none';
     if (show) visible++;
   });
-  document.getElementById('shopifyCount').textContent = visible;
   const term = document.getElementById('orderSearch').value.trim();
+  const empty = document.getElementById('shopifyOrdersEmpty');
+  if (empty) empty.hidden = Boolean(term);
   scheduleShopifyLookup(!visible && !statusQueryBucket && term.length >= 3 ? term : '', immediate);
+  document.getElementById('shopifyCount').textContent = visible || liveOrders.length;
   updateBottomBar();
   updateSelectViewButton();
 }

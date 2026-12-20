@@ -16,7 +16,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from flask import Flask, render_template, jsonify, request, flash, redirect, url_for, abort, session, send_from_directory, has_request_context
 from markupsafe import Markup
-from shopify_order_search import search_shopify_orders
+from shopify_order_search import load_shopify_order_cards, search_shopify_orders
 from replacement_orders import load_original_order, money as order_money, price_replacement
 from portal_access import employee_accounts, enforce_portal_access, valid_employee_session, verify_employee_password
 from datetime import datetime, timedelta
@@ -3975,7 +3975,12 @@ def shopify_order_lookup():
     if not isinstance(term, str) or not 3 <= len(term.strip()) <= 160:
         return jsonify({"error": "Enter a search term between 3 and 160 characters."}), 400
     try:
-        return jsonify({"orders": search_shopify_orders(term)})
+        orders = load_shopify_order_cards(search_shopify_orders(term))
+        if admin_portal_is_authenticated():
+            for order in orders:
+                order["order_link"] = shopify_order_admin_link(order["id"].removeprefix("live-"))
+        cards = render_template("shopify_order_results.html", orders=orders) if orders else ""
+        return jsonify({"orders": orders, "cards_html": cards})
     except (requests.RequestException, RuntimeError, ValueError):
         app.logger.warning("Live Shopify order lookup failed")
         return jsonify({"error": "Shopify search is temporarily unavailable. Try again."}), 502
