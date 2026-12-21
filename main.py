@@ -5297,7 +5297,7 @@ def create_shopify_employee_order(payload, *, draft_key=None):
     delivery_charges = float(order_money(payload.get("delivery_charges")))
     catalog_items = payload.get("catalog_items") or []
     custom_items = payload.get("custom_items") or []
-    extra_notes = (payload.get("notes") or "").strip()
+    notes = (payload.get("notes") or "").strip()
     if not customer_name:
         raise ValueError("Customer name is required.")
     if not phone:
@@ -5330,20 +5330,7 @@ def create_shopify_employee_order(payload, *, draft_key=None):
         raise ValueError("At least one product is required.")
 
     first_name, last_name = split_customer_name(customer_name)
-    note_lines = [
-        "Created from Alkaramat employee portal.",
-        f"Customer: {customer_name}",
-        f"City: {city or 'Not provided'}",
-        f"Address: {address or 'Not provided'}",
-        f"Payment method: {payment_method or 'Not specified'}",
-        f"Payment status: {payment_status}",
-        f"Phone: {phone or 'Not provided'}",
-    ]
     replacement = payload.get("replacement_order")
-    if replacement:
-        note_lines.extend([f"Replacement for {replacement}", f'Exchange items: {payload["exchange_summary"]}'])
-    if extra_notes:
-        note_lines.append(f"Notes: {extra_notes}")
     subtotal = round(sum(parse_money(item.get("price")) * int(item.get("quantity") or 1)
                          for item in catalog_items + normalized_custom_items), 2)
     if discount_amount > subtotal:
@@ -5356,10 +5343,10 @@ def create_shopify_employee_order(payload, *, draft_key=None):
             raise ValueError("A draft was already saved for this submission. Reload Add Order before submitting changes.")
     draft_order = shopify.DraftOrder.find(prior_draft) if prior_draft else shopify.DraftOrder()
     draft_order.line_items = line_items
-    draft_order.note = "\n".join(note_lines)
-    draft_order.tags = f"Employee Portal, {payment_method}, {payment_status}"
+    if notes:
+        draft_order.note = notes
     if replacement:
-        draft_order.tags += ", Replacement"
+        draft_order.tags = "Replacement"
     address_details = {key: value for key, value in payload.get("replacement_address", {}).items() if value}
     if "country_code" not in address_details:
         address_details["country"] = "Pakistan"

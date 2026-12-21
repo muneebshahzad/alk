@@ -71,6 +71,16 @@ class EmployeeOrderTests(unittest.TestCase):
 
         self.assertEqual(FakeDraftOrder.instances[-1].complete_payload, {"payment_pending": True})
 
+    def test_standard_orders_only_add_notes_entered_by_staff(self):
+        create = namespace["create_shopify_employee_order"]
+        create(self.payload("Unpaid"))
+        self.assertFalse(hasattr(FakeDraftOrder.instances[-1], "tags"))
+        self.assertFalse(hasattr(FakeDraftOrder.instances[-1], "note"))
+
+        create({**self.payload("Unpaid"), "notes": "  Call before delivery.  "})
+        self.assertEqual(FakeDraftOrder.instances[-1].note, "Call before delivery.")
+        self.assertFalse(hasattr(FakeDraftOrder.instances[-1], "tags"))
+
     def test_order_applies_shipping_to_shopify_draft_and_invoice(self):
         payload = {**self.payload("Unpaid"), "delivery_charges": "175.50"}
         result = namespace["create_shopify_employee_order"](payload)

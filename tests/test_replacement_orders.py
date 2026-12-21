@@ -181,7 +181,8 @@ def test_replacement_draft_applies_tag_and_confirms_shopify_total():
     with patch.object(main.shopify, "DraftOrder", return_value=draft) as api:
         api.find.return_value = draft
         result = main.create_shopify_employee_order(order)
-    assert "Replacement" in draft.tags.split(", ")
+    assert draft.tags == "Replacement"
+    assert not hasattr(draft, "note")
     assert draft.applied_discount["value"] == 1100
     assert result["order_id"] == 102
     assert result["invoice"]["totals"]["total"] == 0
