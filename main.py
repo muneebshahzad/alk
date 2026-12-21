@@ -5180,9 +5180,9 @@ def employee_catalog_order(payload):
     if not isinstance(payload, dict):
         raise ValueError("Invalid order.")
     if (str(payload.get("payment_status") or "Unpaid").strip().casefold() != "unpaid"
-            or order_money(payload.get("delivery_charges")) != 0
             or payload.get("custom_items")):
-        raise ValueError("Employees can create unpaid catalog orders. An admin must enter manual shipping, custom items or payment.")
+        raise ValueError("Employees can create unpaid catalog orders. An admin must enter custom items or payment.")
+    delivery_charges = float(order_money(payload.get("delivery_charges")))
     requested = payload.get("catalog_items") or []
     if not isinstance(requested, list) or not requested or len(requested) > 50:
         raise ValueError("Select between 1 and 50 catalog products.")
@@ -5199,7 +5199,8 @@ def employee_catalog_order(payload):
             "variant_id": product["variant_id"], "title": product["title"], "image": product["image"],
             "price": product["price"], "quantity": int(quantity),
         })
-    return {**payload, "payment_status": "Unpaid", "discount_amount": float(order_money(payload.get("discount_amount"))), "delivery_charges": 0,
+    return {**payload, "payment_status": "Unpaid", "discount_amount": float(order_money(payload.get("discount_amount"))),
+            "delivery_charges": delivery_charges,
             "catalog_items": items, "custom_items": []}
 
 
@@ -5500,9 +5501,18 @@ def employee_passkey_login_verify():
 def employee_portal_orders():
     if not employee_portal_is_authenticated():
         return redirect(url_for("employee_portal", next="/employee_portal/orders"))
+    if request.args.get("show_add_order") == "1":
+        return redirect(url_for("employee_portal_order_editor"))
     can_adjust = admin_portal_is_authenticated()
     return render_template("orders.html", all_orders=build_pending_orders_mobile_data(include_costs=can_adjust),
                            employee_portal_mode=True, can_adjust_order=can_adjust)
+
+
+@app.get("/employee_portal/order-editor")
+def employee_portal_order_editor():
+    return render_template("orders.html", all_orders=[], employee_portal_mode=True,
+                           can_adjust_order=admin_portal_is_authenticated(), order_editor_only=True,
+                           order_editor_popup=request.args.get("popup") == "1")
 
 
 @app.route("/employee_portal/load-sheets")

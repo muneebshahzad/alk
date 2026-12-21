@@ -62,6 +62,25 @@ class PortalAccessTests(unittest.TestCase):
         self.assertEqual(payload["catalog_items"][0]["price"], 4950)
         self.assertEqual(payload["payment_status"], "Unpaid")
 
+    def test_order_editor_does_not_load_pending_orders(self):
+        employee = self.client_for(main.EMPLOYEE_PORTAL_SESSION_KEY)
+        with patch.object(main, "build_pending_orders_mobile_data") as load_orders:
+            response = employee.get("/employee_portal/order-editor?popup=1")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('id="draftDeliveryCharges"', response.text)
+        self.assertNotIn('id="sortSelect"', response.text)
+        load_orders.assert_not_called()
+
+    def test_employee_cannot_submit_negative_delivery_charges(self):
+        employee = self.client_for(main.EMPLOYEE_PORTAL_SESSION_KEY)
+        with patch.object(main, "create_portal_order_once") as create:
+            response = employee.post("/employee_portal/create-order", json={
+                "payment_status": "Unpaid", "delivery_charges": "-0.01", "catalog_items": [{"variant_id": 1}],
+            })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("non-negative", response.json["error"])
+        create.assert_not_called()
+
     def test_picking_groups_quantities_and_excludes_packed_items(self):
         employee = self.client_for(main.EMPLOYEE_PORTAL_SESSION_KEY)
         item = {"item_title": "Shawl", "variant_id": 10, "quantity": 2, "unit_cost": 789}

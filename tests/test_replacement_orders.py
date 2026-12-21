@@ -115,12 +115,12 @@ def test_employee_replacement_requires_admin_approval():
         assert submitted["discount_amount"] == 1100
 
 
-def test_employee_standard_discounted_order_creates_directly_at_catalog_price():
+def test_employee_standard_order_with_discount_and_shipping_creates_directly():
     client = main.app.test_client()
     with client.session_transaction() as session:
         session[main.EMPLOYEE_PORTAL_SESSION_KEY] = True
     payload = request_payload(["10"])
-    payload.update(order_type="standard", discount_amount=100, payment_status="Unpaid")
+    payload.update(order_type="standard", discount_amount=100, delivery_charges="175.50", payment_status="Unpaid")
     with patch.object(main, "get_active_shopify_products", return_value=CATALOG), patch.object(
         main, "create_employee_action_request",
     ) as queue, patch.object(
@@ -133,6 +133,7 @@ def test_employee_standard_discounted_order_creates_directly_at_catalog_price():
     queue.assert_not_called()
     order = create.call_args.args[0]
     assert order["discount_amount"] == 100
+    assert order["delivery_charges"] == 175.50
     assert order["catalog_items"][0]["price"] == 1100
     assert order["payment_status"] == "Unpaid"
 

@@ -18,7 +18,7 @@ PUBLIC_ENDPOINTS = {
     "shopify_callback", "daraz_callback", "displayTracking",
 }
 EMPLOYEE_ENDPOINTS = {
-    "employee_portal_orders", "employee_portal_load_sheets", "employee_portal_products",
+    "employee_portal_orders", "employee_portal_order_editor", "employee_portal_load_sheets", "employee_portal_products",
     "employee_portal_create_order", "employee_replacement_original", "employee_portal_logout", "employee_portal_updates",
     "employee_portal_report", "employee_passkey_registration_options",
     "employee_passkey_registration_verify", "employee_portal_work", "employee_book_order",

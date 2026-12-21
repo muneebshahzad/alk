@@ -162,6 +162,14 @@
       padding: 0;
     }
     .bottom-nav { display:none; }
+    .order-creator { position:fixed; inset:0; margin:auto; border:0; padding:0; width:min(760px, 100vw); height:min(880px, 95dvh); max-width:none; max-height:none; background:transparent; overflow:hidden; }
+    .order-creator::backdrop { background:rgba(20,33,61,.42); }
+    .order-creator iframe { width:100%; height:100%; border:0; display:block; }
+    .order-creator:not(.ready) iframe { visibility:hidden; }
+    .order-creator.ready .order-creator-loading { display:none; }
+    .order-creator-loading { position:absolute; inset:50% auto auto 50%; transform:translate(-50%,-50%); width:min(360px, calc(100% - 32px)); padding:18px; border-radius:16px; background:#fffcf7; display:flex; align-items:center; justify-content:space-between; gap:12px; }
+    .order-creator-notice { position:fixed; right:16px; bottom:max(80px, env(safe-area-inset-bottom)); z-index:70; margin:0; border-radius:12px; padding:12px 16px; color:#fff; background:#226a46; }
+
     .viewer-toolbar {
       padding: 10px 12px;
       border-bottom: 1px solid var(--line);
@@ -522,6 +530,15 @@
         <button type="button" id="bottomMoreBtn"><span class="nav-glyph">•••</span><span>More</span></button>
       </nav>
 
+      <dialog class="order-creator" id="orderCreator" aria-label="Add order">
+        <div class="order-creator-loading">
+          <p id="orderCreatorStatus" role="status">Opening Add Order…</p>
+          <button class="secondary-btn" type="button" id="orderCreatorClose">Close</button>
+        </div>
+        <iframe id="orderCreatorFrame" title="Add Order"></iframe>
+      </dialog>
+      <p class="order-creator-notice" id="orderCreatorNotice" role="status" hidden></p>
+
       <section class="notification-panel" id="notificationPanel" aria-label="Notifications">
         <div class="notification-head"><span>Notifications</span><button class="icon-btn" type="button" id="notificationCloseBtn">×</button></div>
         <div id="notificationContent"><div class="notification-empty">Loading notifications…</div></div>
@@ -705,6 +722,12 @@
       const toolFrame = document.getElementById('toolFrame');
       const logoHomeBtn = document.getElementById('logoHomeBtn');
       const addOrderBtn = document.getElementById('addOrderBtn');
+      const orderCreator = document.getElementById('orderCreator');
+      const orderCreatorFrame = document.getElementById('orderCreatorFrame');
+      const orderCreatorNotice = document.getElementById('orderCreatorNotice');
+      const orderCreatorUrl = {{ url_for('employee_portal_order_editor', popup=1)|tojson }};
+      let orderCreatorReady = false;
+      let orderNoticeTimer;
       const menuToggleBtn = document.getElementById('menuToggleBtn');
       const menuCloseBtn = document.getElementById('menuCloseBtn');
       const menuOverlay = document.getElementById('menuOverlay');
@@ -855,14 +878,50 @@
           closeMenu();
         }
       });
-      addOrderBtn?.addEventListener('click', () => {
-        document.body.classList.add('order-editor-open');
-        currentSectionId = 'employee-orders';
-        updateActiveTab('employee-orders');
-        localStorage.setItem(sectionStorageKey, 'employee-orders');
-        history.replaceState(null, '', `${portalPath}?section=employee-orders`);
-        toolFrame.src = '/employee_portal/orders?show_add_order=1';
+      function tellOrderCreator(action) {
+        orderCreatorFrame.contentWindow.postMessage({ type: 'portal-order-creator', action }, window.location.origin);
+      }
+
+      function loadOrderCreator() {
+        if (!orderCreatorFrame.hasAttribute('src')) orderCreatorFrame.src = orderCreatorUrl;
+      }
+
+      addOrderBtn.addEventListener('click', () => {
         closeMenu();
+        orderCreator.showModal();
+        if (orderCreatorReady) tellOrderCreator('open');
+        else loadOrderCreator();
+      });
+      document.getElementById('orderCreatorClose').addEventListener('click', () => orderCreator.close());
+      orderCreator.addEventListener('click', event => {
+        if (event.target === orderCreator) orderCreator.close();
+      });
+      orderCreator.addEventListener('close', () => {
+        if (orderCreator.open) return;
+        if (orderCreatorReady) tellOrderCreator('dismiss');
+        addOrderBtn.focus();
+      });
+      orderCreatorFrame.addEventListener('load', () => {
+        if (orderCreatorFrame.hasAttribute('src') && !orderCreatorFrame.contentDocument?.getElementById('addOrderModal')) {
+          document.getElementById('orderCreatorStatus').textContent = 'Could not open Add Order. Refresh the portal and try again.';
+        }
+      });
+      window.addEventListener('message', event => {
+        if (event.origin !== window.location.origin || event.source !== orderCreatorFrame.contentWindow || event.data?.type !== 'portal-order-creator') return;
+        if (event.data.action === 'ready') {
+          orderCreatorReady = true;
+          orderCreator.classList.add('ready');
+          if (orderCreator.open) tellOrderCreator('open');
+        }
+        if (event.data.action === 'close' && orderCreator.open) {
+          orderCreator.close();
+          if (event.data.message) {
+            orderCreatorNotice.textContent = event.data.message;
+            orderCreatorNotice.hidden = false;
+            clearTimeout(orderNoticeTimer);
+            orderNoticeTimer = setTimeout(() => { orderCreatorNotice.hidden = true; }, 4500);
+          }
+        }
       });
       document.querySelectorAll('[data-bottom-section]').forEach(button => {
         button.addEventListener('click', () => openSection(button.dataset.bottomSection));
@@ -872,6 +931,8 @@
       const remembered = localStorage.getItem(sectionStorageKey);
       const requestedSection = new URLSearchParams(window.location.search).get('section');
       openSection(requestedSection || remembered || defaultSection, false);
+      if ('requestIdleCallback' in window) window.requestIdleCallback(loadOrderCreator, { timeout: 1000 });
+      else window.setTimeout(loadOrderCreator, 600);
       window.setTimeout(() => loadNotifications(false), 800);
       window.setInterval(() => loadNotifications(false), 60000);
     </script>

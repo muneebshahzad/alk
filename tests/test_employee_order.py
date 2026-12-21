@@ -71,6 +71,15 @@ class EmployeeOrderTests(unittest.TestCase):
 
         self.assertEqual(FakeDraftOrder.instances[-1].complete_payload, {"payment_pending": True})
 
+    def test_order_applies_shipping_to_shopify_draft_and_invoice(self):
+        payload = {**self.payload("Unpaid"), "delivery_charges": "175.50"}
+        result = namespace["create_shopify_employee_order"](payload)
+
+        self.assertEqual(FakeDraftOrder.instances[-1].shipping_line, {
+            "title": "Delivery Charges", "price": 175.50, "custom": True,
+        })
+        self.assertEqual(result["invoice"]["totals"]["balance_due"], 1175.50)
+
     def test_only_explicit_paid_order_is_completed_as_paid(self):
         namespace["create_shopify_employee_order"](self.payload("Paid"))
 

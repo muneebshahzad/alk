@@ -398,6 +398,8 @@
       z-index: 40;
     }
     .modal-shell.open { display: flex; }
+    .order-editor-only { background: transparent; padding: 0; }
+    .order-editor-only .modal-shell { background: transparent; align-items: center; }
     .modal-shell#addOrderModal { z-index: 70; }
     body.order-editor-open { overflow: hidden; }
     .embedded-orders .employee-bottom-nav, .order-editor-open .employee-bottom-nav { display: none; }
@@ -724,7 +726,8 @@
     }
   </style>
 </head>
-<body>
+<body{% if order_editor_only %} class="order-editor-only"{% endif %}>
+  {% if not order_editor_only %}
   <div class="shell">
     <section class="hero">
       {% if employee_portal_mode %}
@@ -864,12 +867,14 @@
   <nav class="employee-bottom-nav" aria-label="Employee navigation">
     <a href="/employee_portal/scanner"><strong>▣</strong><span>Scan</span></a>
     <a class="active" href="/employee_portal/orders"><strong>☷</strong><span>Orders</span></a>
-    <a href="/employee_portal/orders?show_add_order=1"><strong>＋</strong><span>Add order</span></a>
+    <a href="{{ url_for('employee_portal_order_editor') }}"><strong>＋</strong><span>Add order</span></a>
     <a href="/employee_portal/load-sheets"><strong>▤</strong><span>Load Sheets</span></a>
   </nav>
   {% endif %}
 
-  <div class="toast" id="toast"></div>
+  {% endif %}
+
+  <div class="toast" id="toast" role="status"></div>
 
   <div class="modal-shell" id="invoiceModal" onclick="closeModalOnShell(event, 'invoiceModal')">
     <div class="modal-card">
@@ -956,7 +961,7 @@
           <label for="draftDiscount">Discount (PKR)</label>
           <input id="draftDiscount" type="number" min="0" step="0.01" value="0">
         </div>
-        <div class="field" id="draftChargesField" {% if not can_adjust_order %}hidden{% endif %}>
+        <div class="field">
           <label for="draftDeliveryCharges" id="draftChargesLabel">Delivery charges (PKR)</label>
           <input id="draftDeliveryCharges" type="number" min="0" step="0.01" value="0">
         </div>
@@ -993,6 +998,10 @@
   <script>
     const EMPLOYEE_PORTAL_MODE = {{ employee_portal_mode|tojson }};
     const CAN_ADJUST_ORDER = {{ can_adjust_order|default(false)|tojson }};
+    const ORDER_EDITOR_ONLY = {{ order_editor_only|default(false)|tojson }};
+    const ORDER_EDITOR_POPUP = {{ order_editor_popup|default(false)|tojson }} && window.parent !== window;
+    const ORDER_LIST_URL = {{ url_for('employee_portal_orders')|tojson }};
+    let orderProductsReady = false;
     if (window.parent !== window) document.documentElement.classList.add('embedded-orders');
     let originalOrder = null;
     let originalLookup;
@@ -1024,14 +1033,25 @@
       if (id === 'addOrderModal') setOrderEditorOpen(true);
     }
 
-    function closeModal(id) {
+    function closeModal(id, leaveEditor = true) {
       document.getElementById(id)?.classList.remove('open');
       if (id === 'addOrderModal') setOrderEditorOpen(false);
+      if (leaveEditor && ORDER_EDITOR_ONLY) finishOrderEditor();
+    }
+
+    function finishOrderEditor(message) {
+      if (ORDER_EDITOR_POPUP) {
+        window.parent.postMessage({ type: 'portal-order-creator', action: 'close', message }, window.location.origin);
+      } else {
+        window.location.assign(ORDER_LIST_URL);
+      }
     }
 
     function setOrderEditorOpen(open) {
       document.body.classList.toggle('order-editor-open', open);
-      if (window.parent !== window) window.parent.postMessage({ type: 'portal-order-editor', open }, window.location.origin);
+      if (!ORDER_EDITOR_ONLY && window.parent !== window) {
+        window.parent.postMessage({ type: 'portal-order-editor', open }, window.location.origin);
+      }
     }
 
     function closeModalOnShell(event, id) {
@@ -1350,21 +1370,28 @@
     }
 
     async function loadActiveProducts() {
-      if (!EMPLOYEE_PORTAL_MODE || ACTIVE_PRODUCTS.length) return;
+      if (!EMPLOYEE_PORTAL_MODE || orderProductsReady) return;
       const response = await fetch('/employee_portal/products', { credentials: 'same-origin' });
       const payload = await response.json();
       if (!response.ok || !payload.success) {
         throw new Error(payload.error || 'Could not load active products');
       }
       ACTIVE_PRODUCTS = payload.products || [];
+      orderProductsReady = true;
     }
 
-    async function openAddOrderModal() {
+    function openAddOrderModal() {
       openModal('addOrderModal');
       draftRequestId ||= window.crypto.randomUUID();
+      document.getElementById('draftOrderType').focus();
+      loadOrderEditorProducts();
+    }
+
+    async function loadOrderEditorProducts() {
       const submitButton = document.getElementById('submitDraftOrderBtn');
+      if (submitButton.disabled) return;
       submitButton.disabled = true;
-      submitButton.textContent = 'Loading products...';
+      submitButton.textContent = 'Loading products…';
       try {
         await loadActiveProducts();
         if (!document.getElementById('catalogLineList').children.length) {
@@ -1372,11 +1399,9 @@
         }
         submitButton.disabled = false;
         renderOrderPricing();
-        const firstSearch = document.getElementById('draftOrderType');
-        firstSearch.focus();
       } catch (error) {
         submitButton.disabled = false;
-        submitButton.textContent = 'Retry';
+        submitButton.textContent = 'Retry loading products';
         showToast(error.message || 'Could not load products', false);
       }
     }
@@ -1419,7 +1444,6 @@
       document.getElementById('draftExchange').hidden = !replacement;
       document.getElementById('draftDiscountField').hidden = replacement;
       document.getElementById('draftPaymentStatusField').hidden = replacement;
-      document.getElementById('draftChargesField').hidden = !replacement && !CAN_ADJUST_ORDER;
       document.getElementById('draftChargesLabel').textContent = replacement ? 'Extra charges (PKR)' : 'Delivery charges (PKR)';
       document.getElementById('draftDeliveryCharges').value = '0';
       document.getElementById('draftOriginal').value = '';
@@ -1547,11 +1571,17 @@
       pricing.textContent = replacement
         ? (hasExchange && items.length ? `Exchange credit ${formatMoney(discount / 100)} · Amount due ${formatMoney(due / 100)} · ${due === 0 ? 'Paid' : 'Unpaid'}` : 'Select the exchange items and replacement products to calculate the total.')
         : `Total ${formatMoney(Math.max(0, due) / 100)}`;
-      document.getElementById('submitDraftOrderBtn').textContent = !CAN_ADJUST_ORDER && replacement
-        ? 'Send for approval' : 'Create Shopify Order';
+      const button = document.getElementById('submitDraftOrderBtn');
+      if (!button.disabled && orderProductsReady) {
+        button.textContent = !CAN_ADJUST_ORDER && replacement ? 'Send for approval' : 'Create Shopify Order';
+      }
     }
 
     async function submitDraftOrder() {
+      if (!orderProductsReady) {
+        await loadOrderEditorProducts();
+        return;
+      }
       const button = document.getElementById('submitDraftOrderBtn');
       const notice = document.getElementById('draftOrderResult');
       notice.textContent = '';
@@ -1561,6 +1591,7 @@
         notice.textContent = 'Check the selected quantities.';
         return;
       }
+      if (!document.getElementById('draftDeliveryCharges').reportValidity()) return;
       button.disabled = true;
       button.textContent = 'Submitting…';
       const payload = {
@@ -1592,10 +1623,15 @@
         if (!response.ok || !result.success) {
           throw new Error(result.error || 'Could not create Shopify order');
         }
-        closeModal('addOrderModal');
-        showToast(result.message || `${result.order_name || 'Order'} created`, true);
+        closeModal('addOrderModal', false);
+        const message = result.message || `${result.order_name || 'Order'} created`;
         if (result.invoice) {
           renderInvoiceData(result.invoice);
+          showToast(message, true);
+        } else if (ORDER_EDITOR_ONLY) {
+          finishOrderEditor(message);
+        } else {
+          showToast(message, true);
         }
         document.getElementById('catalogLineList').innerHTML = '';
         document.getElementById('customLineList').innerHTML = '';
@@ -1886,48 +1922,64 @@
       });
     }
 
+    function bindOrderEditor() {
+      document.getElementById('draftOrderType').addEventListener('change', updateOrderType);
+      document.getElementById('draftOriginal').addEventListener('input', resetOriginalOrder);
+      document.getElementById('draftOriginal').addEventListener('keydown', event => {
+        if (event.key === 'Enter') loadDraftOriginal();
+      });
+      document.getElementById('addOrderModal').addEventListener('input', renderOrderPricing);
+      document.addEventListener('click', event => {
+        if (!event.target.closest('.product-search-wrap')) {
+          document.querySelectorAll('.product-search-results').forEach(node => node.classList.add('hidden'));
+        }
+      });
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
-      const urlParams = new URLSearchParams(window.location.search);
+      if (EMPLOYEE_PORTAL_MODE) bindOrderEditor();
+      if (ORDER_EDITOR_ONLY) {
+        document.addEventListener('keydown', event => {
+          if (event.key === 'Escape') finishOrderEditor();
+        });
+        if (ORDER_EDITOR_POPUP) {
+          window.addEventListener('message', event => {
+            if (event.origin !== window.location.origin || event.source !== window.parent || event.data?.type !== 'portal-order-creator') return;
+            if (event.data.action === 'open') openAddOrderModal();
+            if (event.data.action === 'dismiss') {
+              closeModal('addOrderModal', false);
+              closeModal('invoiceModal', false);
+            }
+          });
+          window.parent.postMessage({ type: 'portal-order-creator', action: 'ready' }, window.location.origin);
+        } else {
+          openAddOrderModal();
+        }
+        return;
+      }
+
       const uiState = loadUiState();
       const sortSelect = document.getElementById('sortSelect');
       const lahoreToggle = document.getElementById('lahoreOnlyToggle');
-      if (sortSelect && uiState.sort) {
-        sortSelect.value = uiState.sort;
-      }
-      if (lahoreToggle && typeof uiState.lahoreOnly === 'boolean') {
-        lahoreToggle.checked = uiState.lahoreOnly;
-      }
+      if (sortSelect && uiState.sort) sortSelect.value = uiState.sort;
+      if (lahoreToggle && typeof uiState.lahoreOnly === 'boolean') lahoreToggle.checked = uiState.lahoreOnly;
       refreshPendingBadges();
       sortOrders(sortSelect ? sortSelect.value : 'pending');
       applyLahoreFilter();
-      document.getElementById('sortSelect').addEventListener('change', function () {
+      sortSelect?.addEventListener('change', function () {
         sortOrders(this.value);
         applyLahoreFilter();
         saveUiState();
       });
-      document.getElementById('lahoreOnlyToggle').addEventListener('change', applyLahoreFilter);
+      lahoreToggle?.addEventListener('change', applyLahoreFilter);
       if (EMPLOYEE_PORTAL_MODE) {
         document.getElementById('addOrderBtn').addEventListener('click', openAddOrderModal);
-        document.getElementById('draftOrderType').addEventListener('change', updateOrderType);
-        document.getElementById('draftOriginal').addEventListener('input', resetOriginalOrder);
-        document.getElementById('draftOriginal').addEventListener('keydown', event => {
-          if (event.key === 'Enter') loadDraftOriginal();
-        });
-        document.getElementById('addOrderModal').addEventListener('input', renderOrderPricing);
-        document.addEventListener('click', (event) => {
-          if (!event.target.closest('.product-search-wrap')) {
-            document.querySelectorAll('.product-search-results').forEach((node) => node.classList.add('hidden'));
-          }
-        });
         document.getElementById('notifyBtn').addEventListener('click', enableNotifications);
         updateNotificationStatus();
         setupInstallPrompt();
         ensureServiceWorker();
         pollForNewOrders(true);
         window.setInterval(() => pollForNewOrders(false), 60000);
-        if (urlParams.get('show_add_order') === '1') {
-          openAddOrderModal();
-        }
       }
     });
   </script>
