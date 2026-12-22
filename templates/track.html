@@ -44,7 +44,13 @@
 
   /* ── Shipper advice ── */
   .advice-section { margin:12px 14px 14px; max-width:960px; border:1px solid #f2c76e; background:#fffaf0; border-radius:12px; overflow:hidden; box-shadow:0 3px 12px rgba(145,95,0,.08); }
-  .advice-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 14px; background:#fff3d6; border-bottom:1px solid #f3d797; }
+  .advice-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 14px; background:#fff3d6; cursor:pointer; list-style:none; }
+  .advice-head::-webkit-details-marker { display:none; }
+  .advice-head:focus-visible { outline:2px solid #744d00; outline-offset:-3px; }
+  .advice-section[open] .advice-head { border-bottom:1px solid #f3d797; }
+  .advice-chevron { color:#744d00; flex:none; }
+  .advice-section[open] .advice-chevron { transform:rotate(90deg); }
+  .advice-head .advice-note { margin-left:auto; }
   .advice-title { display:flex; align-items:center; gap:8px; color:#744d00; font-weight:800; font-size:13px; }
   .advice-count { background:#d98b00; color:#fff; border-radius:999px; padding:3px 8px; font-size:11px; }
   .advice-note { color:#8a6a2f; font-size:11px; }
@@ -84,7 +90,7 @@
   .advice-product-name { color:#303746; font-size:11px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:190px; }
   .advice-total { color:#8b5a00; font:800 11px 'DM Mono',monospace; margin-top:4px; }
   @media(max-width:900px){.advice-row{grid-template-columns:1fr 1fr}.advice-form{grid-column:1/-1}.advice-route{display:block}}
-  @media(max-width:600px){.advice-section{margin:10px}.advice-row{grid-template-columns:1fr;gap:9px}.advice-form{grid-template-columns:1fr}.advice-route{display:block}.advice-head{align-items:flex-start;flex-direction:column}.advice-review{text-align:left}.advice-product-name{max-width:calc(100vw - 130px)}.advice-submit{min-height:42px}}
+  @media(max-width:600px){.advice-section{margin:10px}.advice-row{grid-template-columns:1fr;gap:9px}.advice-form{grid-template-columns:1fr}.advice-route{display:block}.advice-head .advice-note{display:none}.advice-review{text-align:left}.advice-product-name{max-width:calc(100vw - 130px)}.advice-submit{min-height:42px}}
 
   /* ── Employee approvals ── */
 
@@ -373,11 +379,12 @@
     {% endif %}
 
     {% if shipper_advice_orders %}
-    <section class="advice-section" aria-label="Shipper advice required">
-      <div class="advice-head">
-        <div class="advice-title"><span>⚠️</span> Shipper Advice Required <span class="advice-count">{{ shipper_advice_orders|length }}</span></div>
-        <div class="advice-note">These shipments are waiting for your instruction. Refreshed every 6 hours.</div>
-      </div>
+    <details class="advice-section">
+      <summary class="advice-head">
+        <span class="advice-title"><span aria-hidden="true">⚠️</span> Shipper Advice Required <span class="advice-count">{{ shipper_advice_orders|length }}</span></span>
+        <span class="advice-note">These shipments are waiting for your instruction. Refreshed every 6 hours.</span>
+        <svg class="advice-chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </summary>
       <form class="advice-bulk" onsubmit="postBulkShipperAdvice(event)">
         <label><input type="checkbox" class="advice-select-all" onchange="selectAllAdviceRows(this)"> Select all</label>
         <select name="action" aria-label="Bulk advice action" required>
@@ -422,7 +429,7 @@
         </div>
         {% endfor %}
       </div>
-    </section>
+    </details>
     {% endif %}
 
     <!-- ── Shopify Section ── -->
