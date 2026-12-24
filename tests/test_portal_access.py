@@ -38,6 +38,22 @@ class PortalAccessTests(unittest.TestCase):
             response = guest.post("/admin_portal", data={"password": "test-admin-password", "next": "/payments?view=costs"})
         self.assertEqual(response.location, "/payments?view=costs")
 
+    def test_admin_login_offers_password_even_with_a_registered_passkey(self):
+        client = self.client_for()
+        with patch.object(main, "load_admin_passkeys", return_value=[{}]), patch.object(
+            main, "ADMIN_PORTAL_PASSWORD", "test-admin-password",
+        ):
+            page = client.get("/admin_portal")
+            self.assertEqual(page.status_code, 200)
+            self.assertNotIn('<body class="auto-passkey', page.text)
+            self.assertIn('type="password" name="password"', page.text)
+            self.assertIn('id="passkeyLoginBtn"', page.text)
+            response = client.post("/admin_portal", data={"password": "test-admin-password"})
+
+        self.assertEqual(response.status_code, 302)
+        with client.session_transaction() as session:
+            self.assertTrue(session[main.ADMIN_PORTAL_SESSION_KEY])
+
     def test_named_employee_revocation_invalidates_existing_session(self):
         account = {"picker": generate_password_hash("test-picker-password", method="pbkdf2:sha256:1000")}
         browser = self.client_for()

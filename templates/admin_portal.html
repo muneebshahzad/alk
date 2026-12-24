@@ -445,7 +445,7 @@
     }
   </style>
 </head>
-<body class="{% if view == 'login' and passkey_available and not login_error %}auto-passkey{% endif %}{% if staff_shell and view == 'portal' %} staff-portal{% endif %}">
+<body class="{% if staff_shell and view == 'login' and passkey_available and not login_error %}auto-passkey{% endif %}{% if staff_shell and view == 'portal' %} staff-portal{% endif %}">
   <div class="shell">
     {% if view == 'login' %}
       <form class="login-card card" method="post" id="passwordLoginForm">
@@ -459,7 +459,7 @@
           <div class="error">{{ login_error }}</div>
         {% endif %}
         {% if staff_shell and named_accounts %}<input class="login-field password-fallback" type="text" name="username" placeholder="Username" aria-label="Username" autocomplete="username" required>{% endif %}
-        <input class="login-field password-fallback" type="password" name="password" placeholder="Password" autocomplete="current-password" required>
+        <input class="login-field password-fallback" type="password" name="password" placeholder="Password" aria-label="Password" autocomplete="current-password" required>
         <div class="login-actions">
           <button class="primary-btn password-fallback" type="submit">Log in with password</button>
           {% if passkey_available %}
@@ -698,7 +698,7 @@
       loginWithPasskey(event.currentTarget).catch(error => showAppToast(error.message));
     });
     const automaticPasskeyButton = document.getElementById('passkeyLoginBtn');
-    if (automaticPasskeyButton && !sessionStorage.getItem('alkPasskeyAttempted')) {
+    if (document.body.classList.contains('auto-passkey') && automaticPasskeyButton && !sessionStorage.getItem('alkPasskeyAttempted')) {
       sessionStorage.setItem('alkPasskeyAttempted', '1');
       window.setTimeout(() => loginWithPasskey(automaticPasskeyButton).catch(() => {
         document.body.classList.remove('auto-passkey');
