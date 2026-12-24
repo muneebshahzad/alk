@@ -163,6 +163,9 @@ def test_admin_approvals_lists_an_existing_discount_request_and_blocks_employees
 
 def test_replacement_draft_applies_tag_and_confirms_shopify_total():
     order = price_replacement(request_payload(["10"]), ORIGINAL, CATALOG)
+    order.update(phone="+103001234567", replacement_address={
+        "country_code": "US", "province_code": "AZ", "zip": "57000",
+    })
 
     class Draft:
         id = 45
@@ -181,6 +184,11 @@ def test_replacement_draft_applies_tag_and_confirms_shopify_total():
     with patch.object(main.shopify, "DraftOrder", return_value=draft) as api:
         api.find.return_value = draft
         result = main.create_shopify_employee_order(order)
+    assert draft.shipping_address["country_code"] == "PK"
+    assert draft.shipping_address["phone"] == "+923001234567"
+    assert "province_code" not in draft.shipping_address
+    assert "zip" not in draft.shipping_address
+    assert draft.billing_address == draft.shipping_address
     assert draft.tags == "Replacement"
     assert not hasattr(draft, "note")
     assert draft.applied_discount["value"] == 1100

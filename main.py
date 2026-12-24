@@ -16,7 +16,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from flask import Flask, render_template, jsonify, request, flash, redirect, url_for, abort, session, send_from_directory, has_request_context
 from markupsafe import Markup
-from shopify_order_search import load_shopify_order_cards, search_shopify_orders
+from shopify_order_search import load_shopify_order_cards, normalize_lookup_phone, search_shopify_orders
 from replacement_orders import load_original_order, money as order_money, price_replacement
 from portal_access import employee_accounts, enforce_portal_access, valid_employee_session, verify_employee_password
 from datetime import datetime, timedelta
@@ -5302,6 +5302,12 @@ def create_shopify_employee_order(payload, *, draft_key=None):
         raise ValueError("Customer name is required.")
     if not phone:
         raise ValueError("Phone number is required.")
+    normalized_phone = normalize_lookup_phone(phone)
+    # Shopify may have prepended +1 to a Pakistani mobile saved under a US address.
+    if misprefixed := re.fullmatch(r"\+10(3[0-9]{9})", normalized_phone):
+        phone = "+92" + misprefixed.group(1)
+    elif normalized_phone.startswith("+92"):
+        phone = normalized_phone
     if payment_method not in {"Cash on Delivery", "Bank Deposit"}:
         raise ValueError("Choose Cash on Delivery or Bank Deposit.")
     if payment_status not in {"Paid", "Unpaid"}:
@@ -5342,27 +5348,35 @@ def create_shopify_employee_order(payload, *, draft_key=None):
         if prior_draft and draft_record["fingerprint"] != fingerprint:
             raise ValueError("A draft was already saved for this submission. Reload Add Order before submitting changes.")
     draft_order = shopify.DraftOrder.find(prior_draft) if prior_draft else shopify.DraftOrder()
+    update_addresses = prior_draft and not getattr(draft_order, "order_id", None) and any(
+        getattr(getattr(draft_order, field, None), "country_code", None) != "PK"
+        for field in ("shipping_address", "billing_address")
+    )
     draft_order.line_items = line_items
     if notes:
         draft_order.note = notes
     if replacement:
         draft_order.tags = "Replacement"
-    address_details = {key: value for key, value in payload.get("replacement_address", {}).items() if value}
-    if "country_code" not in address_details:
-        address_details["country"] = "Pakistan"
-    draft_order.shipping_address = {"first_name": first_name, "last_name": last_name or "Customer", "phone": phone, "address1": address, "city": city, **address_details}
-    draft_order.billing_address = draft_order.shipping_address
+    order_address = {
+        "first_name": first_name, "last_name": last_name or "Customer", "phone": phone,
+        "address1": address, "city": city, "country": "Pakistan", "country_code": "PK",
+    }
+    original_address = payload.get("replacement_address", {})
+    if replacement and original_address.get("country_code") == "PK":
+        order_address.update({key: original_address[key] for key in ("province_code", "zip") if original_address.get(key)})
+    draft_order.shipping_address = order_address
+    draft_order.billing_address = order_address
+    draft_order.use_customer_default_address = False
     draft_order.customer = {"first_name": first_name, "last_name": last_name or "Customer", "phone": phone}
     if discount_amount > 0:
         label = "Exchange credit" if replacement else "Portal discount"
         draft_order.applied_discount = {"description": label, "value_type": "fixed_amount", "value": discount_amount, "amount": discount_amount, "title": label}
     if delivery_charges > 0:
         draft_order.shipping_line = {"title": "Replacement charges" if replacement else "Delivery Charges", "price": delivery_charges, "custom": True}
-    if not prior_draft:
-        if not draft_order.save():
-            raise RuntimeError("Shopify could not save the draft order.")
-        if draft_key and not set_app_setting(draft_key, json.dumps({"id": draft_order.id, "fingerprint": fingerprint})):
-            raise RuntimeError("Draft saved but could not record its ID. Check Shopify before resubmitting.")
+    if (not prior_draft or update_addresses) and not draft_order.save():
+        raise RuntimeError("Shopify could not save the draft order.")
+    if not prior_draft and draft_key and not set_app_setting(draft_key, json.dumps({"id": draft_order.id, "fingerprint": fingerprint})):
+        raise RuntimeError("Draft saved but could not record its ID. Check Shopify before resubmitting.")
     if not getattr(draft_order, "order_id", None):
         if replacement and (getattr(draft_order, "total_price", None) is None
                             or order_money(draft_order.total_price) != order_money(payload["expected_total"])):
