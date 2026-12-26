@@ -16,7 +16,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from flask import Flask, render_template, jsonify, request, flash, redirect, url_for, abort, session, send_from_directory, has_request_context
 from markupsafe import Markup
-from shopify_order_search import load_shopify_order_cards, normalize_lookup_phone, search_shopify_orders
+from shopify_order_search import find_portal_customer_id, load_shopify_order_cards, normalize_lookup_phone, search_shopify_orders
 from replacement_orders import load_original_order, money as order_money, price_replacement
 from portal_access import employee_accounts, enforce_portal_access, valid_employee_session, verify_employee_password
 from datetime import datetime, timedelta
@@ -5348,7 +5348,18 @@ def create_shopify_employee_order(payload, *, draft_key=None):
         if prior_draft and draft_record["fingerprint"] != fingerprint:
             raise ValueError("A draft was already saved for this submission. Reload Add Order before submitting changes.")
     draft_order = shopify.DraftOrder.find(prior_draft) if prior_draft else shopify.DraftOrder()
-    update_addresses = prior_draft and not getattr(draft_order, "order_id", None) and any(
+    completed = bool(getattr(draft_order, "order_id", None))
+    customer_id = None
+    if not completed:
+        if replacement:
+            if "shopify_customer_id" in payload:
+                customer_id = payload["shopify_customer_id"]
+            elif payload.get("original_id"):
+                original = load_original_order(f'gid://shopify/Order/{payload["original_id"]}')
+                customer_id = original.get("shopify_customer_id")
+        if not customer_id:
+            customer_id = find_portal_customer_id(phone)
+    update_addresses = prior_draft and not completed and any(
         getattr(getattr(draft_order, field, None), "country_code", None) != "PK"
         for field in ("shipping_address", "billing_address")
     )
@@ -5367,13 +5378,18 @@ def create_shopify_employee_order(payload, *, draft_key=None):
     draft_order.shipping_address = order_address
     draft_order.billing_address = order_address
     draft_order.use_customer_default_address = False
-    draft_order.customer = {"first_name": first_name, "last_name": last_name or "Customer", "phone": phone}
+    draft_customer_id = getattr(getattr(draft_order, "customer", None), "id", None)
+    update_customer = prior_draft and customer_id and str(draft_customer_id) != str(customer_id)
+    if customer_id:
+        draft_order.customer = {"id": int(customer_id)}
+    elif not prior_draft:
+        draft_order.customer = {"first_name": first_name, "last_name": last_name or "Customer", "phone": phone}
     if discount_amount > 0:
         label = "Exchange credit" if replacement else "Portal discount"
         draft_order.applied_discount = {"description": label, "value_type": "fixed_amount", "value": discount_amount, "amount": discount_amount, "title": label}
     if delivery_charges > 0:
         draft_order.shipping_line = {"title": "Replacement charges" if replacement else "Delivery Charges", "price": delivery_charges, "custom": True}
-    if (not prior_draft or update_addresses) and not draft_order.save():
+    if (not prior_draft or update_addresses or update_customer) and not draft_order.save():
         raise RuntimeError("Shopify could not save the draft order.")
     if not prior_draft and draft_key and not set_app_setting(draft_key, json.dumps({"id": draft_order.id, "fingerprint": fingerprint})):
         raise RuntimeError("Draft saved but could not record its ID. Check Shopify before resubmitting.")
@@ -5714,7 +5730,7 @@ def employee_replacement_original():
         return jsonify({"success": False, "error": "Enter the original Shopify order number or ID."}), 400
     try:
         original = load_original_order(reference)
-        return jsonify({"success": True, "original": {key: value for key, value in original.items() if key != "address_details"}})
+        return jsonify({"success": True, "original": {key: value for key, value in original.items() if key not in {"address_details", "shopify_customer_id"}}})
     except ValueError as error:
         return jsonify({"success": False, "error": str(error)}), 400
     except (requests.RequestException, RuntimeError):
@@ -5732,7 +5748,7 @@ def employee_portal_create_order():
         request_id = data.get("request_id")
         if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", request_id)):
             raise ValueError("Invalid order request. Reopen Add Order and try again.")
-        for key in ("replacement_order", "replacement_address", "exchange_summary", "expected_total"):
+        for key in ("replacement_order", "replacement_address", "exchange_summary", "expected_total", "shopify_customer_id"):
             data.pop(key, None)
         for key in ("customer_name", "phone", "address", "city", "notes"):
             value = data.get(key, "")

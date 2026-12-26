@@ -7,6 +7,7 @@ from replacement_orders import load_original_order, price_replacement
 
 ORIGINAL = {
     "id": "1000000000001",
+    "shopify_customer_id": "4321",
     "name": "#123456789",
     "address": "Original address",
     "city": "Lahore",
@@ -189,6 +190,7 @@ def test_replacement_draft_applies_tag_and_confirms_shopify_total():
     assert "province_code" not in draft.shipping_address
     assert "zip" not in draft.shipping_address
     assert draft.billing_address == draft.shipping_address
+    assert draft.customer == {"id": 4321}
     assert draft.tags == "Replacement"
     assert not hasattr(draft, "note")
     assert draft.applied_discount["value"] == 1100

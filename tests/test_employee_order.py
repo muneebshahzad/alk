@@ -53,6 +53,7 @@ namespace = {
     "parse_money": parse_money,
     "order_money": order_money,
     "normalize_lookup_phone": normalize_lookup_phone,
+    "find_portal_customer_id": lambda _phone: None,
     "shopify": SimpleNamespace(DraftOrder=FakeDraftOrder),
 }
 exec(compile(ast.Module(body=functions, type_ignores=[]), "main.py", "exec"), namespace)
@@ -104,6 +105,15 @@ class EmployeeOrderTests(unittest.TestCase):
         self.assertEqual(len(FakeDraftOrder.instances), 1)
         self.assertEqual(draft.shipping_address["country_code"], "PK")
         self.assertEqual(draft.complete_payload, {"payment_pending": True})
+
+    def test_standard_order_links_matching_customer_and_keeps_entered_address(self):
+        with patch.dict(namespace, {"find_portal_customer_id": lambda _phone: 1234}):
+            namespace["create_shopify_employee_order"](self.payload("Unpaid"))
+
+        draft = FakeDraftOrder.instances[-1]
+        self.assertEqual(draft.customer, {"id": 1234})
+        self.assertEqual(draft.shipping_address["address1"], "Test address")
+        self.assertFalse(draft.use_customer_default_address)
 
     def test_standard_orders_only_add_notes_entered_by_staff(self):
         create = namespace["create_shopify_employee_order"]

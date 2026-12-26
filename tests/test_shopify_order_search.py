@@ -104,3 +104,18 @@ def test_live_search_renders_shared_order_card_and_preview_data(owner):
     assert "Mark As" not in html
     assert 'type="checkbox"' not in html
     assert ("https://admin.shopify.com" in html) is owner
+
+
+def test_customer_phone_matching_checks_addresses_and_rejects_ambiguity():
+    from shopify_order_search import find_portal_customer_id
+
+    matching = {"legacyResourceId": "1234", "defaultPhoneNumber": None,
+                "addressesV2": {"nodes": [{"phone": "+923001234567"}]}}
+    other = {"legacyResourceId": "5678", "defaultPhoneNumber": {"phoneNumber": "+923001234568"},
+             "addressesV2": {"nodes": []}}
+    payload = {"customers": {"pageInfo": {"hasNextPage": False}, "nodes": [matching, other]}}
+    with patch("shopify_order_search._query_shopify", return_value=payload):
+        assert find_portal_customer_id("0300-1234567") == 1234
+        payload["customers"]["nodes"].append({**matching, "legacyResourceId": "9876"})
+        with pytest.raises(ValueError, match="Multiple Shopify customers"):
+            find_portal_customer_id("0300-1234567")

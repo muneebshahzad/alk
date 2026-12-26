@@ -17,7 +17,7 @@ ORIGINAL_ORDER_ITEMS_QUERY = """query ReplacementOriginalItems($id: ID!, $after:
     legacyResourceId name phone
     shippingAddress { name address1 address2 city provinceCode zip countryCodeV2 phone }
     billingAddress { name address1 address2 city provinceCode zip countryCodeV2 phone }
-    customer { firstName lastName defaultPhoneNumber { phoneNumber } }
+    customer { legacyResourceId firstName lastName defaultPhoneNumber { phoneNumber } }
     currencyCode
     lineItems(first: 50, after: $after) {
       pageInfo { hasNextPage endCursor }
@@ -98,6 +98,7 @@ def _load_original_details(resource_id):
         })
     return {
         "id": str(order["legacyResourceId"]), "name": order["name"], "items": lines,
+        "shopify_customer_id": customer.get("legacyResourceId"),
         "customer_name": address.get("name") or " ".join(filter(None, [customer.get("firstName"), customer.get("lastName")])),
         "phone": address.get("phone") or order.get("phone") or (customer.get("defaultPhoneNumber") or {}).get("phoneNumber") or "",
         "address": ", ".join(filter(None, [address.get("address1"), address.get("address2")])),
@@ -172,6 +173,7 @@ def price_replacement(payload, original, products):
         "payment_status": "Paid" if due == 0 else "Unpaid",
         "expected_total": float(due), "replacement_order": original["name"],
         "exchange_summary": ", ".join(exchange_titles),
+        "shopify_customer_id": original.get("shopify_customer_id"),
         "replacement_address": original["address_details"] if (
             payload.get("address") == original["address"] and payload.get("city") == original["city"]
         ) else {},

@@ -25,7 +25,7 @@ fragment DashboardOrder on Order {
   displayFulfillmentStatus
   shippingAddress { name phone city }
   billingAddress { name phone }
-  customer { firstName lastName defaultPhoneNumber { phoneNumber } }
+  customer { legacyResourceId firstName lastName defaultPhoneNumber { phoneNumber } }
 }"""
 
 CUSTOMER_PHONE_SEARCH_QUERY = """query DashboardPhoneSearch($search: String!) {
@@ -38,6 +38,17 @@ CUSTOMER_PHONE_SEARCH_QUERY = """query DashboardPhoneSearch($search: String!) {
   }
 }
 """ + ORDER_SEARCH_QUERY[ORDER_SEARCH_QUERY.index("fragment "):]
+
+PORTAL_CUSTOMER_QUERY = """query PortalCustomerByPhone($search: String!) {
+  customers(first: 20, query: $search) {
+    pageInfo { hasNextPage }
+    nodes {
+      legacyResourceId
+      defaultPhoneNumber { phoneNumber }
+      addressesV2(first: 20) { nodes { phone } }
+    }
+  }
+}"""
 
 ORDER_CARD_QUERY = """query DashboardOrderCards($ids: [ID!]!) {
   nodes(ids: $ids) {
@@ -127,16 +138,47 @@ def _order_phones(order):
     ]
 
 
-def _find_by_phone(phone):
+def _phone_variants(phone):
     variants = [phone, phone[1:], "00" + phone[1:]]
     if phone.startswith("+92") and len(phone) == 13:
         variants.extend(("0" + phone[3:], phone[3:]))
-    order_data = _query_shopify(ORDER_SEARCH_QUERY, " OR ".join(map(_quote, variants)))
-    customer_data = _query_shopify(CUSTOMER_PHONE_SEARCH_QUERY, " OR ".join("phone:" + _quote(v) for v in variants))
+    return variants
+
+
+def _customer_phone_search(phone):
+    return " OR ".join("phone:" + _quote(v) for v in _phone_variants(phone))
+
+
+def _find_by_phone(phone):
+    order_data = _query_shopify(ORDER_SEARCH_QUERY, " OR ".join(map(_quote, _phone_variants(phone))))
+    customer_data = _query_shopify(CUSTOMER_PHONE_SEARCH_QUERY, _customer_phone_search(phone))
     orders = list(order_data["orders"]["nodes"])
     for customer in customer_data["customers"]["nodes"]:
         orders.extend(customer["orders"]["nodes"])
     return [order for order in orders if any(normalize_lookup_phone(value) == phone for value in _order_phones(order))]
+
+
+def find_portal_customer_id(phone):
+    normalized = normalize_lookup_phone(phone)
+    if not normalized:
+        raise ValueError("Enter a phone number with a valid format to look up the Shopify customer.")
+    connection = _query_shopify(PORTAL_CUSTOMER_QUERY, _customer_phone_search(normalized))["customers"]
+    if connection["pageInfo"]["hasNextPage"]:
+        raise ValueError("Multiple Shopify customers match this phone. Check the customer profiles before submitting.")
+    ids = set()
+    for customer in connection["nodes"]:
+        phones = [(customer.get("defaultPhoneNumber") or {}).get("phoneNumber")]
+        phones.extend(address.get("phone") for address in customer["addressesV2"]["nodes"])
+        if any(normalize_lookup_phone(number) == normalized for number in phones):
+            ids.add(int(customer["legacyResourceId"]))
+    if not ids:
+        for order in _find_by_phone(normalized):
+            customer_id = (order.get("customer") or {}).get("legacyResourceId")
+            if customer_id:
+                ids.add(int(customer_id))
+    if len(ids) > 1:
+        raise ValueError("Multiple Shopify customers share this phone. Check the customer profiles before submitting.")
+    return next(iter(ids), None)
 
 
 def _find_by_reference(term):
