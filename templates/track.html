@@ -317,8 +317,8 @@
     </div>
     <div class="abandoned-card-stats">
       <div class="abandoned-card-stat">
-        <span class="abandoned-card-value">{{ (abandoned_summary.last_7_days if abandoned_summary else 0)|format_number }}</span>
-        <span class="abandoned-card-label">Last 7 days</span>
+        <span class="abandoned-card-value">{{ (abandoned_summary.last_15_days if abandoned_summary else 0)|format_number }}</span>
+        <span class="abandoned-card-label">Last 15 days</span>
       </div>
       <div class="abandoned-card-stat">
         <span class="abandoned-card-value">{{ (abandoned_summary.not_viewed if abandoned_summary else 0)|format_number }}</span>

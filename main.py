@@ -759,7 +759,10 @@ async def fetch_shopify_paginated_rest(session, resource_path, params=None, root
     return collected
 
 
-def get_abandoned_created_at_min(days=7):
+ABANDONED_CHECKOUT_DAYS = 15
+
+
+def get_abandoned_created_at_min(days=ABANDONED_CHECKOUT_DAYS):
     return (datetime.now() - timedelta(days=days)).replace(microsecond=0).isoformat()
 
 
@@ -817,6 +820,12 @@ def graphql_abandoned_checkout_to_rest(node):
     default_address = graphql_checkout_address(customer.get("defaultAddress"))
     recent_orders = as_dict(customer.get("orders")).get("nodes") or []
     last_order = as_dict(recent_orders[0]) if recent_orders else {}
+    previous_orders = [{
+        "created_at": order.get("createdAt"),
+        "phone": order.get("phone"),
+        "shipping_address": graphql_checkout_address(order.get("shippingAddress")),
+        "billing_address": graphql_checkout_address(order.get("billingAddress")),
+    } for order in recent_orders if order]
     total_price, currency = graphql_money_amount_and_currency(node.get("totalPriceSet"))
     subtotal_price, subtotal_currency = graphql_money_amount_and_currency(
         node.get("subtotalPriceSet") or node.get("totalLineItemsPriceSet")
@@ -841,6 +850,7 @@ def graphql_abandoned_checkout_to_rest(node):
             "last_order_at": last_order.get("createdAt") or "",
             "last_order_id": last_order.get("legacyResourceId"),
             "last_order_name": last_order.get("name") or "",
+            "previous_orders": previous_orders,
             "default_address": default_address,
         },
         "shipping_address": graphql_checkout_address(node.get("shippingAddress")),
@@ -857,7 +867,7 @@ def graphql_abandoned_checkout_to_rest(node):
     }
 
 
-def fetch_shopify_abandoned_checkouts_graphql(days=7):
+def fetch_shopify_abandoned_checkouts_graphql(days=ABANDONED_CHECKOUT_DAYS):
     token = get_graphql_token()
     endpoint = get_graphql_endpoint()
     if not token or not endpoint:
@@ -874,8 +884,12 @@ def fetch_shopify_abandoned_checkouts_graphql(days=7):
             defaultEmailAddress { emailAddress }
             defaultPhoneNumber { phoneNumber }
             defaultAddress { name address1 address2 city country countryCodeV2 phone }
-            orders(first: 1, sortKey: CREATED_AT, reverse: true) {
-              nodes { legacyResourceId name createdAt }
+            orders(first: 10, sortKey: CREATED_AT, reverse: true) {
+              nodes {
+                legacyResourceId name createdAt phone
+                shippingAddress { phone countryCodeV2 }
+                billingAddress { phone countryCodeV2 }
+              }
             }
           }
           shippingAddress { name address1 address2 city country countryCodeV2 phone }
@@ -898,10 +912,10 @@ def fetch_shopify_abandoned_checkouts_graphql(days=7):
     """
     headers = {"Content-Type": "application/json", "X-Shopify-Access-Token": token}
     rows, after = [], None
-    for _ in range(10):
+    while True:
         response = requests.post(
             endpoint,
-            json={"query": query, "variables": {"first": 100, "after": after, "query": query_text}},
+            json={"query": query, "variables": {"first": 25, "after": after, "query": query_text}},
             headers=headers,
             timeout=30,
         )
@@ -915,9 +929,10 @@ def fetch_shopify_abandoned_checkouts_graphql(days=7):
         page_info = as_dict(connection.get("pageInfo"))
         if not page_info.get("hasNextPage"):
             break
-        after = page_info.get("endCursor")
-        if not after:
-            break
+        next_cursor = page_info.get("endCursor")
+        if not next_cursor or next_cursor == after:
+            raise RuntimeError("Shopify did not return the next abandoned checkout page.")
+        after = next_cursor
     return rows
 
 
@@ -1042,13 +1057,13 @@ def relative_time_label(value):
     return f"{days} day{'s' if days != 1 else ''} ago"
 
 
-async def fetch_shopify_abandoned_checkouts(days=7):
-    if days == 7 and abandoned_checkout_cache["rows"] is not None and abandoned_checkout_cache["expires_at"] > time.monotonic():
+async def fetch_shopify_abandoned_checkouts(days=ABANDONED_CHECKOUT_DAYS):
+    if days == ABANDONED_CHECKOUT_DAYS and abandoned_checkout_cache["rows"] is not None and abandoned_checkout_cache["expires_at"] > time.monotonic():
         return abandoned_checkout_cache["rows"]
     try:
         rows = fetch_shopify_abandoned_checkouts_graphql(days)
         if rows:
-            if days == 7:
+            if days == ABANDONED_CHECKOUT_DAYS:
                 abandoned_checkout_cache["rows"] = rows
                 abandoned_checkout_cache["expires_at"] = time.monotonic() + 5 * 60
             return rows
@@ -1072,7 +1087,7 @@ async def fetch_shopify_abandoned_checkouts(days=7):
                 row = as_dict(row)
                 seen[str(row.get("id") or row.get("token") or row.get("cart_token"))] = row
     rows = list(seen.values())
-    if days == 7:
+    if days == ABANDONED_CHECKOUT_DAYS:
         abandoned_checkout_cache["rows"] = rows
         abandoned_checkout_cache["expires_at"] = time.monotonic() + 5 * 60
     return rows
@@ -1087,7 +1102,7 @@ async def fetch_recent_shopify_orders_for_recovery(days=30):
                 "limit": 250,
                 "status": "any",
                 "created_at_min": get_abandoned_created_at_min(days),
-                "fields": "id,name,created_at,email,phone,total_price,customer,checkout_token,cart_token",
+                "fields": "id,name,created_at,email,phone,total_price,customer,shipping_address,billing_address,checkout_token,cart_token",
             },
             "orders",
         )
@@ -1195,13 +1210,54 @@ def shopify_customer_orders_admin_link(customer_id):
     return f"https://admin.shopify.com/store/alkaramat/orders?query={query}"
 
 
-async def build_abandoned_checkouts_data(days=7):
+def abandoned_checkout_phone(checkout, country_code, orders_by_customer, orders_by_email):
+    shipping = as_dict(checkout.get("shipping_address"))
+    billing = as_dict(checkout.get("billing_address"))
+    customer = as_dict(checkout.get("customer"))
+    for candidate in get_customer_phone_candidates(checkout, shipping, billing, customer):
+        if normalize_customer_phone(candidate):
+            return format_customer_phone(candidate, country_code), False
+
+    customer_id = str(customer.get("id") or "")
+    if customer_id:
+        recent_orders = orders_by_customer.get(customer_id, [])
+    else:
+        email = normalize_customer_lookup_value(checkout.get("email") or customer.get("email"))
+        recent_orders = orders_by_email.get(email, [])
+        if len({as_dict(row.get("customer")).get("id") for row in recent_orders} - {None}) > 1:
+            return "", False
+
+    checkout_time = parse_date_timestamp(checkout.get("created_at"))
+    orders = sorted(
+        [*customer.get("previous_orders", []), *recent_orders],
+        key=lambda order: parse_date_timestamp(order.get("created_at")),
+        reverse=True,
+    )
+    for order in orders:
+        order_time = parse_date_timestamp(order.get("created_at"))
+        if not order_time or order_time > checkout_time:
+            continue
+        shipping = as_dict(order.get("shipping_address"))
+        billing = as_dict(order.get("billing_address"))
+        order_country = shipping.get("country_code") or billing.get("country_code") or country_code
+        for candidate in (order.get("phone"), shipping.get("phone"), billing.get("phone")):
+            if normalize_customer_phone(candidate):
+                return format_customer_phone(candidate, order_country), True
+    return "", False
+
+
+async def build_abandoned_checkouts_data(days=ABANDONED_CHECKOUT_DAYS):
     checkouts, recovery_orders = await asyncio.gather(
         fetch_shopify_abandoned_checkouts(days),
         fetch_recent_shopify_orders_for_recovery(max(days, 30)),
     )
     recovery_indexes = build_order_recovery_indexes(recovery_orders)
     fallback_counts = build_abandoned_checkout_customer_counts(recovery_orders)
+    orders_by_customer = {}
+    for order in recovery_orders:
+        customer_id = str(as_dict(order.get("customer")).get("id") or "")
+        if customer_id:
+            orders_by_customer.setdefault(customer_id, []).append(order)
     viewed_tokens = load_abandoned_viewed_tokens()
     today = datetime.now().date()
     rows = []
@@ -1248,8 +1304,9 @@ async def build_abandoned_checkouts_data(days=7):
             created_at = checkout.get("created_at", "")
             country = shipping.get("country") or billing.get("country") or ""
             country_code = normalize_country_code(shipping.get("country_code") or billing.get("country_code") or checkout.get("buyer_accepts_sms_marketing_country") or infer_country_code(country))
-            raw_phone = first_present(get_customer_phone_candidates(checkout, shipping, billing, customer))
-            customer_phone = format_customer_phone(raw_phone, country_code)
+            customer_phone, phone_from_order = abandoned_checkout_phone(
+                checkout, country_code, orders_by_customer, recovery_indexes["email"],
+            )
             currency = checkout.get("presentment_currency") or checkout.get("currency") or "PKR"
             total_price = parse_money(checkout.get("total_price", 0))
             subtotal_price = parse_money(checkout.get("subtotal_price", checkout.get("total_line_items_price", total_price)))
@@ -1265,6 +1322,7 @@ async def build_abandoned_checkouts_data(days=7):
                     "customer_name": customer_name,
                     "customer_email": checkout.get("email") or customer.get("email") or "",
                     "customer_phone": customer_phone,
+                    "phone_from_order": phone_from_order,
                     "customer_city": shipping.get("city") or billing.get("city") or "",
                     "customer_country": country,
                     "customer_country_code": country_code,
@@ -1297,7 +1355,7 @@ async def build_abandoned_checkouts_data(days=7):
 
     rows = sorted(rows, key=lambda row: parse_date_timestamp(row.get("created_at")), reverse=True)
     summary = {
-        "last_7_days": len(rows),
+        "last_15_days": len(rows),
         "today": sum(1 for row in rows if row.get("is_today")),
         "recovered": sum(1 for row in rows if row.get("recovered")),
         "open": sum(1 for row in rows if not row.get("recovered")),
@@ -1308,7 +1366,7 @@ async def build_abandoned_checkouts_data(days=7):
     return rows, summary
 
 
-async def build_abandoned_checkouts_summary(days=7):
+async def build_abandoned_checkouts_summary(days=ABANDONED_CHECKOUT_DAYS):
     checkouts = await fetch_shopify_abandoned_checkouts(days)
     viewed_tokens = load_abandoned_viewed_tokens()
     today = datetime.now().date()
@@ -1318,7 +1376,7 @@ async def build_abandoned_checkouts_summary(days=7):
     ]
     newest_unviewed = max(unviewed, key=lambda row: parse_date_timestamp(row.get("updated_at") or row.get("created_at")), default=None)
     return {
-        "last_7_days": len(checkouts),
+        "last_15_days": len(checkouts),
         "today": sum(1 for checkout in checkouts if parse_date_for_sort(checkout.get("created_at")).date() == today),
         "recovered": sum(1 for checkout in checkouts if checkout.get("completed_at")),
         "open": sum(1 for checkout in checkouts if not checkout.get("completed_at")),
@@ -1334,7 +1392,7 @@ def get_abandoned_summary_safe():
         return asyncio.run(build_abandoned_checkouts_summary())
     except Exception as error:
         print(f"Could not fetch abandoned checkouts: {error}")
-        return {"last_7_days": 0, "today": 0, "recovered": 0, "open": 0, "viewed": 0, "not_viewed": 0, "value": 0.0, "error": str(error)}
+        return {"last_15_days": 0, "today": 0, "recovered": 0, "open": 0, "viewed": 0, "not_viewed": 0, "value": 0.0, "error": str(error)}
 
 
 def is_lahore_city(city):
@@ -4297,7 +4355,7 @@ def abandoned_orders():
     except Exception as fetch_error:
         print(f"Could not build abandoned checkouts page: {fetch_error}")
         abandoned_checkouts = []
-        summary = {"last_7_days": 0, "today": 0, "recovered": 0, "open": 0, "viewed": 0, "not_viewed": 0, "value": 0.0}
+        summary = {"last_15_days": 0, "today": 0, "recovered": 0, "open": 0, "viewed": 0, "not_viewed": 0, "value": 0.0}
         error = str(fetch_error)
     return render_template(
         "abandoned.html",
@@ -4329,7 +4387,7 @@ def admin_notifications():
     async def load_notifications():
         async with aiohttp.ClientSession() as client:
             abandoned, advice = await asyncio.gather(
-                fetch_shopify_abandoned_checkouts(7),
+                fetch_shopify_abandoned_checkouts(),
                 fetch_pending_shipper_advice(client),
             )
         return abandoned, advice

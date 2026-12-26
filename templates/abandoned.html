@@ -232,8 +232,8 @@
 
     <div class="metric-row">
       <div class="metric-card">
-        <div class="metric-label">Abandoned last 7 days</div>
-        <div class="metric-value gold">{{ summary.last_7_days|format_number }}</div>
+        <div class="metric-label">Abandoned last 15 days</div>
+        <div class="metric-value gold">{{ summary.last_15_days|format_number }}</div>
       </div>
       <div class="metric-card">
         <div class="metric-label">Abandoned today</div>
@@ -323,7 +323,7 @@
             {% if checkout.customer_phone %}
             <div class="info-row">
               <span class="info-lbl">Phone</span>
-              <span class="info-val" style="font-family:'DM Mono',monospace;color:#4e73df">{{ checkout.customer_phone }}</span>
+              <span class="info-val" style="font-family:'DM Mono',monospace;color:#4e73df">{{ checkout.customer_phone }}{% if checkout.phone_from_order %} <small>· Previous order</small>{% endif %}</span>
             </div>
             {% endif %}
             {% if checkout.customer_country or checkout.customer_country_code %}
@@ -375,7 +375,7 @@
         </div>
       </div>
       {% else %}
-      <div class="empty-state">No abandoned Shopify checkouts found in the last 7 days.</div>
+      <div class="empty-state">No abandoned Shopify checkouts found in the last 15 days.</div>
       {% endfor %}
     </div>
   </div>
@@ -488,7 +488,7 @@ function openCheckoutPreview(checkout) {
   document.getElementById('previewSubtotal').textContent = checkout.display_subtotal || '-';
   document.getElementById('previewShipping').textContent = checkout.display_shipping || '-';
   document.getElementById('previewGrandTotal').textContent = checkout.display_total || '-';
-  document.getElementById('previewPhone').textContent = checkout.customer_phone || '-';
+  document.getElementById('previewPhone').textContent = checkout.customer_phone ? (checkout.customer_phone + (checkout.phone_from_order ? ' · Previous order' : '')) : '-';
   document.getElementById('previewEmail').textContent = checkout.customer_email || '-';
   document.getElementById('previewAddress').textContent = checkout.customer_address || '-';
   document.getElementById('previewCountry').textContent = [checkout.customer_country, checkout.customer_country_code ? `(${checkout.customer_country_code})` : ''].filter(Boolean).join(' ') || '-';

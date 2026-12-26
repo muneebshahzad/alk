@@ -24,6 +24,7 @@ functions = [
 
 def build_namespace(requests, token="token", endpoint="https://shop.test/graphql.json"):
     namespace = {
+        "ABANDONED_CHECKOUT_DAYS": 15,
         "datetime": datetime,
         "timedelta": timedelta,
         "requests": requests,
@@ -106,7 +107,7 @@ class AbandonedCheckoutGraphQLTests(unittest.TestCase):
         requests = Mock(post=post)
         namespace = build_namespace(requests)
 
-        rows = namespace["fetch_shopify_abandoned_checkouts_graphql"](7)
+        rows = namespace["fetch_shopify_abandoned_checkouts_graphql"]()
 
         self.assertEqual([row["token"] for row in rows], ["#1", "#2"])
         self.assertEqual(post.call_count, 2)
