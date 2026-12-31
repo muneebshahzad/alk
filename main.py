@@ -4306,21 +4306,20 @@ def build_tracking_summary_payload(tracking_number):
     current_status = str((matched_item or {}).get("status") or "").strip()
     terminal = is_delivered_status(current_status) or status_contains_any([current_status], COMPLETED_RETURN_COURIER_MARKERS)
 
+    if is_tcs_tracking_number(tracking_number):
+        courier, fetch_history = "TCS", fetch_tcs_tracking_history
+    elif is_digidokaan_tracking_number(tracking_number):
+        courier, fetch_history = "DigiDokaan / Trax", fetch_resolved_tracking_history
+    elif is_leopards_tracking_number(tracking_number):
+        courier, fetch_history = "Leopards", fetch_leopards_tracking_history
+    else:
+        courier, fetch_history = "Call Courier", fetch_tracking_data
+
     async def lookup():
         if terminal:
-            return []
+            return cached_tcs_tracking_history(tracking_number) if courier == "TCS" else []
         async with aiohttp.ClientSession(timeout=ClientTimeout(total=12)) as client:
-            if is_digidokaan_tracking_number(tracking_number):
-                return await fetch_resolved_tracking_history(client, tracking_number)
-            if is_tcs_tracking_number(tracking_number):
-                history = await fetch_tcs_tracking_history(client, tracking_number)
-                if history:
-                    return history
-            if is_leopards_tracking_number(tracking_number):
-                history = await fetch_leopards_tracking_history(client, tracking_number)
-                if history:
-                    return history
-            return await fetch_tracking_data(client, tracking_number)
+            return await fetch_history(client, tracking_number)
 
     result = asyncio.run(lookup())
     rows = result if isinstance(result, list) else []
@@ -4329,10 +4328,10 @@ def build_tracking_summary_payload(tracking_number):
         "meta": str(row.get("TransactionDate") or ""),
         "reason": str(row.get("ReasonDesc") or "") if str(row.get("ReasonDesc") or "").upper() != "OK" else "",
     } for row in rows if isinstance(row, dict)]
-    latest = events[-1]["title"] if events else current_status
+    latest = current_status if terminal or not events else events[-1]["title"]
     return {
         "tracking_number": str(tracking_number),
-        "courier": "DigiDokaan / Trax" if is_digidokaan_tracking_number(tracking_number) else "Call Courier",
+        "courier": courier,
         "status": latest or "No tracking status",
         "events": events,
     }

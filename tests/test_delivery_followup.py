@@ -154,6 +154,29 @@ class DeliveryFollowupTests(unittest.TestCase):
         lookup.assert_not_called()
         self.assertEqual(payload["status"], "Delivered")
 
+    def test_returned_tcs_shipment_keeps_tcs_label_without_retracking(self):
+        number = "173021874276"
+        status = "Returned To Shipper"
+        main.order_details = [order(1, status, items=[{"status": status, "tracking_number": number}])]
+        with patch.object(main, "cached_tcs_tracking_history", return_value=[]), patch.object(
+            main, "fetch_tcs_tracking_history",
+        ) as tcs:
+            result = admin_client().get(f"/tracking-summary/{number}")
+        tcs.assert_not_called()
+        self.assertEqual(result.json["tracking"]["courier"], "TCS")
+        self.assertEqual(result.json["tracking"]["status"], status)
+
+    def test_active_tcs_with_no_history_does_not_query_call_courier(self):
+        number = "173021874276"
+        main.order_details = [order(1, "Booked", items=[{"status": "Booked", "tracking_number": number}])]
+        with patch.object(main, "fetch_tcs_tracking_history", return_value=[]), patch.object(
+            main, "fetch_tracking_data",
+        ) as call_courier:
+            result = admin_client().get(f"/tracking-summary/{number}")
+        call_courier.assert_not_called()
+        self.assertEqual(result.json["tracking"]["courier"], "TCS")
+        self.assertEqual(result.json["tracking"]["status"], "Booked")
+
     def test_homepage_receives_live_urgency_counts(self):
         captured = {}
         with patch.object(main, "refresh_daraz_cache_if_needed"), \
