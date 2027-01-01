@@ -91,21 +91,20 @@
   }
 </style>
 
-<div class="pending-shell">
+<div class="pending-shell" data-version="{{ pending_version }}" data-revision="{{ pending_revision }}" data-ready="{{ '1' if pending_ready else '0' }}">
   <div class="pending-topbar">
     <span class="pending-title">Pending Orders</span>
     <div style="flex:1"></div>
-    {% if pending_ready %}<span style="font-size:11px;color:#858796;">{{ all_orders|length }} order{{ '' if all_orders|length == 1 else 's' }} waiting</span>{% endif %}
+    <span id="pendingOrderTotal" style="font-size:11px;color:#858796;">{% if pending_ready %}{{ all_orders|length }} order{{ '' if all_orders|length == 1 else 's' }} waiting{% endif %}</span>
   </div>
 
   <div class="pending-scroll">
-    {% if pending_loading or pending_failed %}
-      <div class="section-card empty-state" role="status">
-        {% if pending_loading %}Refreshing pending orders…{% else %}Pending orders could not be refreshed.{% endif %}
+      <div id="pendingSyncStatus" class="section-card empty-state" role="status" {% if not pending_loading and not pending_failed %}hidden{% endif %}>
+        {% if pending_loading %}Refreshing pending orders…{% elif pending_failed %}Pending orders could not be refreshed. Retrying automatically.{% endif %}
+        {% if pending_loading or pending_failed %}
         {% if pending_ready %} Showing the last successful refresh.{% endif %}
-        {% if pending_ready or not pending_loading %}<a href="{{ request.full_path.rstrip('?') }}">Reload page</a>{% endif %}
+        {% endif %}
       </div>
-    {% endif %}
     {% if pending_ready %}
     <div class="stats-grid">
       <div class="stat-card"><div class="stat-icon" style="background:rgba(78,115,223,0.1)">📋</div><div><div class="stat-label">Orders</div><div class="stat-value" style="color:#4e73df">{{ all_orders|length }}</div></div></div>
@@ -309,10 +308,6 @@
   </div>
 </div>
 
-{% if pending_loading and not pending_ready %}
-<script>setTimeout(() => window.location.reload(), 5000);</script>
-{% endif %}
-{% if pending_ready %}
 <script>
   const vendorStorageKey = {{ ('alkaramat_staff_picking_v1' if staff_view else 'sleekspace_vendor_list_v1')|tojson }};
   const pendingFilterStorageKey = 'alkaramat_pending_visibility_v1';
@@ -823,9 +818,52 @@
       .replace(/'/g, '&#39;');
   }
 
-  loadVendorItems();
-  renderVendorItems();
-  initializePendingFilters();
+  function initializePendingDashboard() {
+    loadVendorItems();
+    renderVendorItems();
+    initializePendingFilters();
+  }
+
+  const pendingShell = document.querySelector('.pending-shell');
+
+  async function pollPendingDashboard() {
+    try {
+      if (document.hidden) return;
+      const url = new URL(window.location.href);
+      url.searchParams.set('pending_version', pendingShell.dataset.version);
+      const response = await fetch(url, { cache: 'no-store' });
+      if (!response.ok || response.status === 204 || response.redirected) return;
+      const nextPage = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const nextShell = nextPage.querySelector('.pending-shell');
+      if (!nextShell) return;
+      if (nextShell.dataset.ready === '0') {
+        pendingShell.querySelector('#pendingSyncStatus').replaceWith(nextShell.querySelector('#pendingSyncStatus'));
+      } else if (pendingShell.dataset.ready === '0') {
+        pendingShell.querySelector('.pending-scroll').replaceWith(nextShell.querySelector('.pending-scroll'));
+        initializePendingDashboard();
+      } else {
+        pendingShell.querySelector('#pendingSyncStatus').replaceWith(nextShell.querySelector('#pendingSyncStatus'));
+        if (nextShell.dataset.revision !== pendingShell.dataset.revision) {
+          for (const selector of ['.stats-grid', '.summary-list', '.order-list']) {
+            pendingShell.querySelector(selector).replaceWith(nextShell.querySelector(selector));
+          }
+          applyPendingFilters(false);
+        }
+      }
+      if (nextShell.dataset.ready === '1') {
+        pendingShell.querySelector('#pendingOrderTotal').textContent = nextShell.querySelector('#pendingOrderTotal').textContent;
+        pendingShell.dataset.ready = '1';
+        pendingShell.dataset.revision = nextShell.dataset.revision;
+      }
+      pendingShell.dataset.version = nextShell.dataset.version;
+    } catch (error) {
+      console.warn('Could not check for pending order updates', error);
+    } finally {
+      setTimeout(pollPendingDashboard, pendingShell.dataset.ready === '1' ? 10000 : 5000);
+    }
+  }
+
+  if (pendingShell.dataset.ready === '1') initializePendingDashboard();
+  setTimeout(pollPendingDashboard, 5000);
 </script>
-{% endif %}
 {% endblock %}

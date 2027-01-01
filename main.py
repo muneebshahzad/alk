@@ -2774,7 +2774,7 @@ async def process_order(session, order):
 
 
 pending_refresh_lock = threading.Lock()
-pending_refresh_state = {"snapshot": None, "running": False, "failed": False, "retry_at": 0.0}
+pending_refresh_state = {"snapshot": None, "revision": 0, "running": False, "failed": False, "retry_at": 0.0}
 
 
 def refresh_pending_dashboard():
@@ -2785,8 +2785,9 @@ def refresh_pending_dashboard():
         app.logger.exception("Could not refresh pending orders")
     finally:
         with pending_refresh_lock:
-            if snapshot is not None:
+            if snapshot is not None and snapshot != pending_refresh_state["snapshot"]:
                 pending_refresh_state["snapshot"] = snapshot
+                pending_refresh_state["revision"] = time.time_ns()
             pending_refresh_state.update(
                 running=False, failed=snapshot is None, retry_at=time.monotonic() + 30,
             )
@@ -2805,6 +2806,11 @@ def pending_orders():
                 app.logger.exception("Could not start pending orders refresh")
                 pending_refresh_state.update(running=False, failed=True, retry_at=time.monotonic() + 30)
         state = pending_refresh_state.copy()
+    ready = state["snapshot"] is not None
+    loading = not ready and (initial_sync or state["running"])
+    version = f'{state["revision"]}-{int(loading)}-{int(state["failed"])}'
+    if request.args.get("pending_version") == version:
+        return "", 204, {"Cache-Control": "no-store"}
     all_orders, pending_items, summary = state["snapshot"] or ([], [], {})
     if not admin_portal_is_authenticated():
         all_orders = [{**{k: v for k, v in order.items() if k != "pending_total_cost"},
@@ -2812,11 +2818,12 @@ def pending_orders():
                                       for item in order["items_list"]]} for order in all_orders]
         pending_items = [{k: v for k, v in item.items() if k not in {"unit_cost", "total_cost"}} for item in pending_items]
         summary = {}
-    return render_template(
+    html = render_template(
         "pending.html", all_orders=all_orders, pending_items=pending_items, summary=summary,
-        pending_ready=state["snapshot"] is not None, pending_loading=initial_sync or state["running"],
-        pending_failed=state["failed"],
+        pending_ready=ready, pending_loading=loading, pending_failed=state["failed"],
+        pending_version=version, pending_revision=state["revision"],
     )
+    return html, 200, {"Cache-Control": "no-store"}
 
 
 payment_refresh_lock = threading.Lock()
