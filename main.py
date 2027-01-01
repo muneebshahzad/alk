@@ -2774,20 +2774,46 @@ async def process_order(session, order):
 
 
 pending_refresh_lock = threading.Lock()
-pending_refresh_state = {"snapshot": None, "revision": 0, "running": False, "failed": False, "retry_at": 0.0}
+PENDING_SNAPSHOT_KEY = "pending_orders_snapshot_v1"
+pending_refresh_state = {
+    "snapshot": None, "revision": 0, "restored": False, "running": False, "failed": False, "retry_at": 0.0,
+}
+
+
+def restore_pending_dashboard():
+    try:
+        saved = json.loads(get_app_setting(PENDING_SNAPSHOT_KEY) or "null")
+        if not isinstance(saved, list) or len(saved) != 3:
+            return
+        orders, items, summary = saved
+        if not isinstance(orders, list) or not isinstance(items, list) or not isinstance(summary, dict):
+            return
+        with pending_refresh_lock:
+            if pending_refresh_state["snapshot"] is None:
+                pending_refresh_state.update(snapshot=(orders, items, summary), revision=time.time_ns(), restored=True)
+    except (TypeError, ValueError):
+        app.logger.warning("Could not restore the saved pending orders snapshot", exc_info=True)
 
 
 def refresh_pending_dashboard():
     snapshot = None
     try:
+        with pending_refresh_lock:
+            saved = pending_refresh_state["snapshot"] if pending_refresh_state["restored"] else None
+        if saved and not order_details and any(order.get("order_via") == "Shopify" for order in saved[0]):
+            raise RuntimeError("Shopify order cache is unavailable")
         snapshot = build_pending_items_table_data()
+        with pending_refresh_lock:
+            changed = snapshot != pending_refresh_state["snapshot"]
+            if changed:
+                pending_refresh_state.update(snapshot=snapshot, revision=time.time_ns())
+            pending_refresh_state.update(restored=False, failed=False)
+        if changed:
+            set_app_setting(PENDING_SNAPSHOT_KEY, json.dumps(snapshot))
     except Exception:
         app.logger.exception("Could not refresh pending orders")
     finally:
         with pending_refresh_lock:
-            if snapshot is not None and snapshot != pending_refresh_state["snapshot"]:
-                pending_refresh_state["snapshot"] = snapshot
-                pending_refresh_state["revision"] = time.time_ns()
             pending_refresh_state.update(
                 running=False, failed=snapshot is None, retry_at=time.monotonic() + 30,
             )
@@ -2808,7 +2834,7 @@ def pending_orders():
         state = pending_refresh_state.copy()
     ready = state["snapshot"] is not None
     loading = not ready and (initial_sync or state["running"])
-    version = f'{state["revision"]}-{int(loading)}-{int(state["failed"])}'
+    version = f'{state["revision"]}-{int(loading)}-{int(state["failed"])}-{int(state["restored"])}'
     if request.args.get("pending_version") == version:
         return "", 204, {"Cache-Control": "no-store"}
     all_orders, pending_items, summary = state["snapshot"] or ([], [], {})
@@ -2820,7 +2846,7 @@ def pending_orders():
         summary = {}
     html = render_template(
         "pending.html", all_orders=all_orders, pending_items=pending_items, summary=summary,
-        pending_ready=ready, pending_loading=loading, pending_failed=state["failed"],
+        pending_ready=ready, pending_loading=loading, pending_failed=state["failed"], pending_restored=state["restored"],
         pending_version=version, pending_revision=state["revision"],
     )
     return html, 200, {"Cache-Control": "no-store"}
@@ -6995,6 +7021,7 @@ shopify.ShopifyResource.set_site(shop_url)
 shopify.ShopifyResource.set_user(api_key)
 shopify.ShopifyResource.set_password(password)
 init_db()
+restore_pending_dashboard()
 
 order_details = []
 print("Starting initial order fetch in background...")

@@ -14,13 +14,12 @@
   .stats-grid { display:grid; grid-template-columns:repeat(7, minmax(0,1fr)); gap:12px; }
   .section-grid { display:grid; grid-template-columns:1.2fr 1fr; gap:16px; align-items:start; }
   .summary-list, .order-list { display:flex; flex-direction:column; gap:10px; }
-  .summary-row { display:grid; grid-template-columns:56px 1fr auto auto; gap:12px; align-items:center; padding:10px 12px; border:1px solid #e3e6f0; border-radius:10px; background:#fff; }
+  .summary-row { display:grid; grid-template-columns:56px minmax(0,1fr) auto; gap:12px; align-items:center; padding:10px 12px; border:1px solid #e3e6f0; border-radius:10px; background:#fff; }
   .summary-thumb { width:56px; height:56px; border-radius:10px; overflow:hidden; background:#f2f4f8; display:flex; align-items:center; justify-content:center; }
   .summary-thumb img { width:100%; height:100%; object-fit:cover; }
   .summary-title { font-size:13px; font-weight:700; color:#2d2e36; margin-bottom:4px; }
   .summary-meta { font-size:11px; color:#858796; display:flex; gap:8px; flex-wrap:wrap; }
   .summary-pricing { display:flex; gap:10px; flex-wrap:wrap; margin-top:6px; font-size:10px; color:#6f7280; }
-  .summary-qty { font-size:22px; font-weight:800; color:#4e73df; }
   .order-card { border:1px solid #e3e6f0; border-radius:12px; background:#fff; overflow:hidden; }
   .order-head { padding:12px 14px; display:flex; align-items:flex-start; gap:12px; }
   .order-id { font-family:'DM Mono', monospace; font-size:14px; font-weight:700; color:#4e73df; text-decoration:none; }
@@ -35,6 +34,11 @@
   .item-qty { font-size:11px; font-weight:700; color:#4e73df; white-space:nowrap; }
   .quick-add-btn { width:34px; height:34px; border-radius:10px; border:1px solid #d7dceb; background:#fff; color:#4e73df; font-size:20px; line-height:1; font-weight:700; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:all .15s; }
   .quick-add-btn:hover { background:#eef3ff; border-color:#b8c7f0; }
+  .quick-add-btn:disabled { opacity:.45; cursor:default; }
+  .summary-add { display:flex; align-items:center; gap:6px; }
+  .summary-add input { width:56px; height:34px; padding:4px 6px; }
+  .summary-vendor-progress { font-size:11px; color:#526285; margin-top:4px; }
+  .summary-vendor-progress[data-over="true"] { color:#a63c22; }
   .vendor-panel { padding:14px 16px; display:flex; flex-direction:column; gap:12px; min-height:420px; }
   .vendor-top { display:flex; align-items:center; justify-content:space-between; gap:10px; }
   .vendor-actions { display:flex; align-items:center; gap:12px; }
@@ -80,7 +84,7 @@
     .pending-topbar { padding:0 14px; }
     .pending-scroll { padding:12px; }
     .stats-grid { grid-template-columns:repeat(2, minmax(0,1fr)); }
-    .summary-row { grid-template-columns:48px 1fr auto auto; gap:10px; }
+    .summary-row { grid-template-columns:48px minmax(0,1fr) auto; gap:8px; }
     .summary-thumb { width:48px; height:48px; }
     .item-row { grid-template-columns:44px 1fr auto auto; }
     .vendor-custom-grid { grid-template-columns:1fr; }
@@ -99,10 +103,10 @@
   </div>
 
   <div class="pending-scroll">
-      <div id="pendingSyncStatus" class="section-card empty-state" role="status" {% if not pending_loading and not pending_failed %}hidden{% endif %}>
-        {% if pending_loading %}Refreshing pending orders…{% elif pending_failed %}Pending orders could not be refreshed. Retrying automatically.{% endif %}
-        {% if pending_loading or pending_failed %}
-        {% if pending_ready %} Showing the last successful refresh.{% endif %}
+      <div id="pendingSyncStatus" class="section-card empty-state" role="status" {% if not pending_loading and not pending_failed and not pending_restored %}hidden{% endif %}>
+        {% if pending_loading %}Refreshing pending orders…
+        {% elif pending_failed %}Pending orders could not be refreshed. Retrying automatically.{% if pending_ready %} Showing the last successful refresh.{% endif %}
+        {% elif pending_restored %}Showing saved pending orders while the latest data syncs.
         {% endif %}
       </div>
     {% if pending_ready %}
@@ -147,8 +151,11 @@
                 {% if not staff_view %}<span>Cost: PKR {{ item.unit_cost|format_number }}</span>{% endif %}
                 {% if not staff_view %}<span data-filtered-total>Total: PKR {{ item.total_cost|format_number }}</span>{% endif %}
               </div>
+              <div class="summary-vendor-progress" data-vendor-progress role="status"></div>
             </div>
-            <div class="summary-qty" data-filtered-quantity>{{ item.quantity }}</div>
+            <div class="summary-add">
+            <input class="vendor-input" type="number" min="1" step="1" value="1" data-vendor-quantity
+              aria-label="Quantity to add for {{ item.item_title }}" oninput="recordVendorAddQuantity(this)">
             <button
               class="quick-add-btn"
               type="button"
@@ -159,8 +166,9 @@
               data-price="{{ item.unit_price }}"
               {% if not staff_view %}data-cost="{{ item.unit_cost }}"{% endif %}
               onclick="addVendorItemFromButton(this)"
-              title="Add to vendor list"
+              aria-label="Add {{ item.item_title }} to vendor list"
             >+</button>
+            </div>
           </div>
           {% else %}
           <div class="empty-state">No pending items right now.</div>
@@ -312,6 +320,7 @@
   const vendorStorageKey = {{ ('alkaramat_staff_picking_v1' if staff_view else 'sleekspace_vendor_list_v1')|tojson }};
   const pendingFilterStorageKey = 'alkaramat_pending_visibility_v1';
   let vendorItems = [];
+  const vendorAddQuantities = new Map();
 
   function pendingFilterState() {
     return {
@@ -339,10 +348,8 @@
       const bookedQuantity = state.bookedItems ? Number(row.dataset.bookedQty || 0) : 0;
       const unbookedQuantity = state.unbookedItems ? Number(row.dataset.unbookedQty || 0) : 0;
       const filteredQuantity = bookedQuantity + unbookedQuantity;
-      const quantity = row.querySelector('[data-filtered-quantity]');
       const total = row.querySelector('[data-filtered-total]');
       const addButton = row.querySelector('.quick-add-btn');
-      if (quantity) quantity.textContent = String(filteredQuantity);
       if (total) total.textContent = `Total: PKR ${formatPendingMoney(filteredQuantity * Number(row.dataset.unitCost || 0))}`;
       if (addButton) addButton.dataset.quantity = String(filteredQuantity);
       const bookedMeta = row.querySelector('[data-item-status="Booked"]');
@@ -362,6 +369,7 @@
     if (itemCount) itemCount.textContent = String(visibleItems);
     if (orderEmpty) orderEmpty.hidden = visibleOrders !== 0;
     if (itemEmpty) itemEmpty.hidden = visibleItems !== 0;
+    updateSummaryVendorProgress();
     if (save) localStorage.setItem(pendingFilterStorageKey, JSON.stringify(state));
   }
 
@@ -432,6 +440,7 @@
       vendorItems.push({
         key: normalizedKey,
         title: String(item.title || 'Vendor item'),
+        productTitle: item.productTitle,
         quantity: Number(item.quantity || 1),
         image: String(item.image || ''),
         price: Number(item.price || 0),
@@ -442,11 +451,55 @@
     renderVendorItems();
   }
 
+  function vendorProductTitle(item) {
+    if (item.productTitle) return item.productTitle;
+    const key = String(item.key || '');
+    if (key.startsWith('custom|')) return '';
+    // Recover the original product title from legacy summary and order keys.
+    const parts = key.split('|');
+    if (parts.length >= 4 && /^\d+$/.test(parts.at(-1))) return parts.slice(1, -2).join('|').trim();
+    return parts.length >= 2 ? parts.slice(0, -1).join('|').trim() : '';
+  }
+
+  function updateSummaryVendorProgress() {
+    const addedByProduct = new Map();
+    for (const item of vendorItems) {
+      const title = vendorProductTitle(item);
+      if (title) addedByProduct.set(title, (addedByProduct.get(title) || 0) + Number(item.quantity || 0));
+    }
+    document.querySelectorAll('.summary-row').forEach((row) => {
+      const button = row.querySelector('.quick-add-btn');
+      const input = row.querySelector('[data-vendor-quantity]');
+      const status = row.querySelector('[data-vendor-progress]');
+      const needed = Number(button.dataset.quantity);
+      const added = addedByProduct.get(button.dataset.title.trim()) || 0;
+      const remaining = Math.max(0, needed - added);
+      const over = Math.max(0, added - needed);
+      status.dataset.over = String(over > 0);
+      const message = `${needed} needed · ${added} added · ${over ? `${over} over` : `${remaining} left`}`;
+      if (status.textContent !== message) status.textContent = message;
+      input.max = Math.max(1, remaining);
+      input.disabled = remaining === 0;
+      button.disabled = remaining === 0;
+      input.value = remaining ? Math.min(remaining, vendorAddQuantities.get(button.dataset.key) || 1) : '';
+    });
+  }
+
+  function recordVendorAddQuantity(input) {
+    const button = input.closest('.summary-row').querySelector('.quick-add-btn');
+    vendorAddQuantities.set(button.dataset.key, Number(input.value) || 1);
+  }
+
   function addVendorItemFromButton(button) {
+    const input = button.closest('.summary-row')?.querySelector('[data-vendor-quantity]');
+    const quantity = input ? Number(input.value) : Number(button.dataset.quantity);
+    if (button.disabled || (input && !input.reportValidity()) || !Number.isInteger(quantity) || quantity < 1) return;
+    if (input) vendorAddQuantities.delete(button.dataset.key);
     addVendorItem({
       key: button.dataset.key || button.dataset.title || '',
       title: button.dataset.title || 'Vendor item',
-      quantity: Number(button.dataset.quantity || 1),
+      productTitle: String(button.dataset.title || '').trim(),
+      quantity,
       image: button.dataset.image || '',
       price: Number(button.dataset.price || 0),
       cost: Number(button.dataset.cost || 0),
@@ -762,6 +815,7 @@
   }
 
   function renderVendorItems() {
+    updateSummaryVendorProgress();
     const list = document.getElementById('vendorList');
     const empty = document.getElementById('vendorEmpty');
     const count = document.getElementById('vendorCount');
@@ -795,7 +849,7 @@
               min="1"
               step="1"
               value="${Number(item.quantity || 1)}"
-              oninput="updateVendorQuantity(${index}, this.value)"
+              onchange="updateVendorQuantity(${index}, this.value)"
             />
           </div>
           <div class="vendor-money">
