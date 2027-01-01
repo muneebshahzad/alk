@@ -152,7 +152,7 @@
   {% macro cheque_id(value) -%}
     {% if value|length > 18 %}<span title="{{ value }}">{{ value[:8] }}…{{ value[-6:] }}</span>{% else %}{{ value }}{% endif %}
   {%- endmacro %}
-  {% set missing_details = payment_dashboard.cheques|selectattr('detail_unavailable', 'defined')|list %}
+  {% set missing_details = payment_dashboard.cheques|selectattr('detail_unavailable', 'defined')|selectattr('loan_advance', 'undefined')|list %}
   {% if missing_details %}
     <div class="pay-error" role="status">
       DigiDokaan did not return shipment details for {{ missing_details|length }} paid {{ 'cheque' if missing_details|length == 1 else 'cheques' }}. Received includes the reported amounts. Shipment estimates may change once the details are available.
@@ -264,13 +264,21 @@
   <section class="pay-panel" data-pay-panel="cheques">
     <div class="pay-panel-head"><h2>Cheques and settlements</h2><div class="pay-panel-actions"><span class="pay-count">{{ payment_dashboard.cheques|length }} records</span><button class="pay-panel-toggle" type="button" aria-expanded="true" aria-controls="payment-cheques-body" title="Fold section" aria-label="Toggle section"><span class="pay-chevron">⌄</span></button></div></div>
     <div class="pay-panel-body" id="payment-cheques-body">
+    {% if payment_dashboard.loan %}
+    {% set loan = payment_dashboard.loan %}
+    <div class="allocation-summary">
+      <strong>DigiDokaan loan advance · {{ pkr(loan.advance) }}</strong>
+      <p>{{ pkr(loan.cheques) }} adjusted across the cheques below. Another {{ pkr(loan.invoice.adjusted) }} was applied through COD invoice {{ loan.invoice.id }} on {{ loan.invoice.date }}.</p>
+      {% if loan.cheques + loan.invoice.adjusted == loan.advance %}<p>Advance fully repaid. The loan adjustments follow the merchant ledger and can differ from the shipment allocation totals.</p>{% endif %}
+    </div>
+    {% endif %}
     {% if payment_dashboard.allocation_totals %}
     <div class="allocation-summary">
       <p>Shopify orders created from {{ payment_dashboard.partnership.start }} (Pakistan time) go entirely to Split Share. Earlier orders go entirely to Muneeb’s Share.</p>
       <table aria-label="Partner allocation reconciliation">
         <thead><tr><th>Allocation</th><th class="share-muneeb">Muneeb’s Share</th><th class="share-split">Split Share</th><th>Unmatched</th><th>Total cheque amount</th><th>Reconciliation difference</th></tr></thead>
         <tbody>
-          {% for key, label in [('paid', 'Received · paid cheques'), ('expected', 'Expected · unpaid or unconfirmed')] %}
+          {% for key, label in [('paid', 'Settled COD'), ('expected', 'Expected · unpaid or unconfirmed')] %}
           {% set totals = payment_dashboard.allocation_totals[key] %}
           <tr><th scope="row">{{ label }} ({{ totals.cheques }})</th>{% for field in ['muneeb', 'split', 'unmatched', 'total', 'difference'] %}<td class="money">PKR {{ (totals[field] / 100)|format_currency }}</td>{% endfor %}</tr>
           {% endfor %}
@@ -288,7 +296,9 @@
       <tr>
         <td data-label="Settlement">
           {{ cheque_id(row.cheque_no or row.cheque_number or row.settlement_id or row.payment_id or row.batch_id or '—') }}
-          {% if row.detail_unavailable %}<div class="pay-problem">Shipment details unavailable</div>{% endif %}
+          {% if row.loan_advance %}<div class="muted">Loan advance</div>
+          {% elif row.loan_adjusted %}<div class="muted">Loan adjusted · {{ pkr(row.loan_adjusted) }}</div>
+          {% elif row.detail_unavailable %}<div class="pay-problem">Shipment details unavailable</div>{% endif %}
           {% if allocation and allocation.review %}
           <div><a class="pay-problem" href="{{ url_for('payments_page', view='review', embedded=request.args.get('embedded')) }}">Unmatched · {{ pkr(allocation.unmatched) }}</a></div>
           {% endif %}

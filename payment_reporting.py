@@ -75,7 +75,7 @@ def reporting_metrics(shipments, cheques, estimated_received, today=None):
     for cheque in cheques:
         status = identifier(cheque, ("status", "settlement_status")).casefold()
         cheque_id = identifier(cheque, CHEQUE_KEYS).casefold()
-        if cheque_id and status in PAID_STATUSES and cheque.get("reported_amount") is not None:
+        if cheque_id and status in PAID_STATUSES and cheque.get("reported_amount") is not None and not cheque.get("loan_advance"):
             paid_cheques[cheque_id] = cents(cheque["reported_amount"])
     received = sum(paid_cheques.values()) if paid_cheques else None
     delivered = [row for row in groups["Delivered"] if row["report_gross_cents"]]

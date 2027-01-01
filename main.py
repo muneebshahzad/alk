@@ -105,7 +105,8 @@ from shipper_advice_state import advice_request_key, remove_acknowledged_advice
 from payment_reporting import SHIPMENT_STATUSES, charge_label, cost_breakdown, reporting_metrics, shipment_day
 from settlement_allocation import (
     CHEQUE_KEYS as ALLOCATION_CHEQUE_KEYS, TRACKING_KEYS as ALLOCATION_TRACKING_KEYS,
-    allocate_cheques, cents, order_reference, partnership_start_date, settlement_lines, shopify_order_day,
+    allocate_cheques, cents, order_reference, partnership_start_date, record_digidokaan_loan, settlement_lines,
+    shopify_order_day,
 )
 from tracking_resolver import (
     clean_tracking_status_label,
@@ -2943,6 +2944,7 @@ async def load_payment_dashboard():
     dashboard = build_digidokaan_payment_dashboard(
         payments, shopify_orders=shopify_orders, live_tracking_statuses=live_statuses,
     )
+    dashboard["loan"] = record_digidokaan_loan(dashboard["cheques"])
     try:
         async with aiohttp.ClientSession() as client:
             await load_cheque_allocations(client, dashboard, payments, shopify_orders)
@@ -3066,21 +3068,28 @@ def export_payments_cheques():
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(["Cheque / Settlement", "Date", "Original amount (PKR)", "Muneeb's Share (PKR)",
-                     "Split Share (PKR)", "Unmatched (PKR)", "Reconciliation difference (PKR)", "Status", "Allocation"])
+                     "Split Share (PKR)", "Unmatched (PKR)", "Reconciliation difference (PKR)", "Status", "Allocation",
+                     "Loan adjustment (PKR)"])
     def safe_cell(value):
         text = str(value or "")
         return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
 
     for cheque in dashboard["cheques"]:
         allocation = cheque.get("allocation")
+        cheque_id = safe_cell(_payment_identifier(cheque, ALLOCATION_CHEQUE_KEYS))
+        cheque_date = safe_cell(_payment_identifier(cheque, ("cheque_date", "settlement_date", "payment_date", "created_at")))
+        if cheque.get("loan_advance"):
+            writer.writerow([cheque_id, cheque_date, f'{cheque["loan_advance"] / 100:.2f}', "", "", "", "",
+                             "Disbursed", "Loan advance", ""])
+            continue
         if not allocation:
             continue
         writer.writerow([
-            safe_cell(_payment_identifier(cheque, ALLOCATION_CHEQUE_KEYS)),
-            safe_cell(_payment_identifier(cheque, ("cheque_date", "settlement_date", "payment_date", "created_at"))),
+            cheque_id, cheque_date,
             *[f"{allocation[field] / 100:.2f}" for field in ("total", "muneeb", "split", "unmatched", "difference")],
             safe_cell(_payment_identifier(cheque, ("status", "settlement_status"))),
-            "Received" if allocation["period"] == "paid" else "Expected",
+            "Loan offset" if cheque.get("loan_adjusted") else ("Received" if allocation["period"] == "paid" else "Expected"),
+            f'{cheque["loan_adjusted"] / 100:.2f}' if cheque.get("loan_adjusted") else "",
         ])
     return output.getvalue(), 200, {
         "Content-Type": "text/csv; charset=utf-8",

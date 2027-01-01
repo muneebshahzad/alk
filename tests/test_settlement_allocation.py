@@ -1,7 +1,9 @@
 import unittest
 from datetime import date
 
-from settlement_allocation import allocate_cheques, settlement_lines, shopify_order_day
+from settlement_allocation import (
+    DIGIDOKAAN_LOAN_CHEQUE_OFFSETS, allocate_cheques, record_digidokaan_loan, settlement_lines, shopify_order_day,
+)
 
 
 def cod(tracking, reference, amount, **extra):
@@ -63,6 +65,26 @@ class SettlementAllocationTests(unittest.TestCase):
         results, _ = self.allocate([cheque])
         self.assertEqual(results["fees"]["unmatched"], 2000)
         self.assertEqual(results["fees"]["muneeb"], 0)
+
+    def test_loan_offsets_reconcile_without_allocating_the_advance_to_cod(self):
+        advance = {**self.cheque("1798008883", 1500000, []), "reported_amount": 1500000}
+        cheques = [advance, *(
+            {**self.cheque(key, 100, [cod(key, "16", 100)]), "reported_amount": 0}
+            for key in DIGIDOKAAN_LOAN_CHEQUE_OFFSETS
+        )]
+        cheques.append(next(row.copy() for row in cheques if row["cheque_no"] == "1798433825"))
+        unrelated = {**self.cheque("1798783667", 2148, [cod("A", "16", 2148)]), "reported_amount": 0}
+        cheques.append(unrelated)
+
+        loan = record_digidokaan_loan(cheques)
+        self.assertEqual(loan["cheques"], 141398000)
+        self.assertEqual(loan["cheques"] + loan["invoice"]["adjusted"], loan["advance"])
+        self.assertEqual(sum(row.get("loan_adjusted", 0) for row in cheques), loan["cheques"])
+        self.assertNotIn("loan_adjusted", unrelated)
+        results, totals = self.allocate(cheques)
+        self.assertNotIn(advance["cheque_no"], results)
+        self.assertEqual(totals["paid"]["unmatched"], 0)
+        self.assertEqual(totals["paid"]["split"], (700 + 2148) * 100)
 
     def test_explicit_net_settlement_is_not_deducted_again(self):
         cheque = self.cheque("net", 150, [

@@ -14,6 +14,46 @@ PAID_STATUSES = {"paid", "cleared", "completed", "disbursed", "transferred", "su
 CHEQUE_KEYS = ("cheque_no", "cheque_number", "settlement_id", "payment_id", "batch_id")
 TRACKING_KEYS = ("tracking_no", "tracking_number", "consignment_no")
 
+# December 2026 advance confirmed by the merchant. Repayments use the
+# whole-rupee merchant ledger postings, not the shipment detail estimates.
+DIGIDOKAAN_LOAN_CHEQUE = "1798008883"
+DIGIDOKAAN_LOAN_ADVANCE = 150_000_000
+DIGIDOKAAN_LOAN_CHEQUE_OFFSETS = {
+    "1798010173": 36_752_300,
+    "1798097176": 27_973_600,
+    "1798098604": 3_799_800,
+    "1798433824": 35_444_600,
+    "1798433825": 26_649_900,
+    "1798439356": 8_072_400,
+    "1798525018": 2_705_400,
+}
+DIGIDOKAAN_LOAN_INVOICE = {"id": "1526245", "date": "30 Dec 2026", "adjusted": 8_602_000}
+
+
+def record_digidokaan_loan(cheques):
+    advance = next((row for row in cheques if identifier(row, CHEQUE_KEYS) == DIGIDOKAAN_LOAN_CHEQUE
+                    and cents(row.get("reported_amount")) == DIGIDOKAAN_LOAN_ADVANCE), None)
+    if advance is None:
+        return {}
+    advance["loan_advance"] = DIGIDOKAAN_LOAN_ADVANCE
+    matched = {}
+    records = []
+    for row in cheques:
+        cheque_id = identifier(row, CHEQUE_KEYS)
+        adjusted = DIGIDOKAAN_LOAN_CHEQUE_OFFSETS.get(cheque_id)
+        if adjusted and row.get("reported_amount") is not None and cents(row["reported_amount"]) == 0:
+            if cheque_id in matched:
+                continue
+            row["loan_adjusted"] = adjusted
+            matched[cheque_id] = adjusted
+        records.append(row)
+    cheques[:] = records
+    return {
+        "advance": DIGIDOKAAN_LOAN_ADVANCE,
+        "cheques": sum(matched.values()),
+        "invoice": DIGIDOKAAN_LOAN_INVOICE,
+    }
+
 
 def partnership_start_date():
     return date.fromisoformat(os.getenv("PARTNERSHIP_START_DATE", "2026-12-16"))
@@ -118,7 +158,7 @@ def allocate_cheques(cheques, lines, dates_by_reference, tracking_references, ov
     results = {}
     for cheque in cheques:
         cheque_id = identifier(cheque, CHEQUE_KEYS).casefold()
-        if not cheque_id or cheque_id in results:
+        if not cheque_id or cheque_id in results or cheque.get("loan_advance"):
             continue
         total = cents(cheque.get("amount") or cheque.get("cheque_amount") or cheque.get("settlement_amount"))
         groups = [group for group in shipment_net_basis(lines.get(cheque_id, [])) if group["net"]]
