@@ -51,8 +51,9 @@ class PaymentSession:
 
 
 class ChequeHistorySession:
-    def __init__(self):
+    def __init__(self, detail_code=None):
         self.requested_cheques = []
+        self.detail_code = detail_code
 
     def get(self, url, **kwargs):
         response = PaymentResponse(url)
@@ -76,6 +77,8 @@ class ChequeHistorySession:
         else:
             self.requested_cheques.append(kwargs["json"]["cheque_no"])
             body = {"data": [{"tracking_no": "example", "payment_type": "COD"}]}
+            if self.detail_code and kwargs["json"]["cheque_no"] == "100015243805":
+                body = {"code": self.detail_code, "data": None}
         response.json = AsyncMock(return_value=body)
         return response
 
@@ -196,6 +199,21 @@ class DigiDokaanTrackingTests(IsolatedAsyncioTestCase):
         self.assertEqual(cheques[0]["amount"], 248820)
         self.assertEqual(cheques[0]["shipments"]["data"][0]["payment_type"], "COD")
         save.assert_called_once()
+
+    async def test_missing_numeric_cheque_details_keep_ledger_amount_without_caching_details(self):
+        client = ChequeHistorySession(detail_code=404)
+        config = {"base_url": "https://api.example", "web_url": "https://web.example",
+                  "phone": "923000000000", "password": "test"}
+        with patch.object(digidokaan, "load_digidokaan_terminal_payments", return_value={}), patch.object(
+            digidokaan, "save_digidokaan_terminal_payments"
+        ) as save:
+            cheque, complete_cheque = await digidokaan._fetch_cheque_history(client, config, {})
+
+        self.assertEqual(cheque["amount"], 248820)
+        self.assertEqual(cheque["status"], "Paid")
+        self.assertTrue(cheque["detail_unavailable"])
+        self.assertNotIn("shipments", cheque)
+        save.assert_called_once_with("cheque", {"123456789012": complete_cheque})
 
     async def test_payments_accept_success_payload_without_code(self):
         digidokaan._payments_cache = None

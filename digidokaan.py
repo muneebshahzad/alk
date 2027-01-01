@@ -900,11 +900,12 @@ async def _fetch_cheque_history(session, config, api_headers):
         if not id_match:
             continue
         cheque_no = id_match.group(1)
+        amount_text = cells[3] if len(cells) > 3 else ""
         cheque = {
             "cheque_no": cheque_no,
             "cheque_date": cells[0] if cells else "",
             "bank": cells[2] if len(cells) > 2 else "",
-            "amount": _money_from_text(cells[3] if len(cells) > 3 else ""),
+            "amount": _money_from_text(amount_text),
             "balance": _money_from_text(cells[4] if len(cells) > 4 else ""),
             "status": "Paid",
         }
@@ -917,12 +918,20 @@ async def _fetch_cheque_history(session, config, api_headers):
                 json={"phone": config["phone"], "cheque_no": cheque_no},
                 headers=api_headers, timeout=timeout, ssl=_SSL_CONTEXT,
             ) as response:
-                detail = await response.json(content_type=None)
-            detail_ok = _digidokaan_response_ok(response.status, detail) and isinstance(detail.get("data"), list)
-            if not detail_ok:
+                detail_status = response.status
+                detail = None if detail_status == 404 else await response.json(content_type=None)
+            if _digidokaan_response_ok(detail_status, detail) and isinstance(detail.get("data"), list):
+                cheque["shipments"] = detail
+                newly_terminal[cheque_no] = cheque
+            elif cheque_no.isdigit() and re.search(r"\d", amount_text) and (
+                detail_status == 404 or
+                (detail_status == 200 and isinstance(detail, dict) and str(detail.get("code")) == "404")
+            ):
+                # The merchant ledger confirms the paid amount. Retry the
+                # missing shipment detail on the next refresh.
+                cheque["detail_unavailable"] = True
+            else:
                 continue
-            cheque["shipments"] = detail
-            newly_terminal[cheque_no] = cheque
         cheques.append(cheque)
     if newly_terminal:
         await asyncio.to_thread(save_digidokaan_terminal_payments, "cheque", newly_terminal)

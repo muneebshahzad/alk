@@ -152,6 +152,13 @@
   {% macro cheque_id(value) -%}
     {% if value|length > 18 %}<span title="{{ value }}">{{ value[:8] }}…{{ value[-6:] }}</span>{% else %}{{ value }}{% endif %}
   {%- endmacro %}
+  {% set missing_details = payment_dashboard.cheques|selectattr('detail_unavailable', 'defined')|list %}
+  {% if missing_details %}
+    <div class="pay-error" role="status">
+      DigiDokaan did not return shipment details for {{ missing_details|length }} paid {{ 'cheque' if missing_details|length == 1 else 'cheques' }}. Received includes the reported amounts. Shipment estimates may change once the details are available.
+      <a href="{{ url_for('payments_page', view='cheques', embedded=request.args.get('embedded')) }}">View cheques</a>
+    </div>
+  {% endif %}
   <nav class="pay-tabs" aria-label="Payments views">
     <a href="{{ url_for('payments_page', embedded=request.args.get('embedded')) }}"{% if payment_view == 'overview' %} aria-current="page"{% endif %}>Overview</a>
     {% for view, label in [('costs', 'Cost breakdown'), ('cheques', 'Cheques'), ('shipments', 'Shipments'), ('review', 'Needs action')] %}
@@ -281,6 +288,7 @@
       <tr>
         <td data-label="Settlement">
           {{ cheque_id(row.cheque_no or row.cheque_number or row.settlement_id or row.payment_id or row.batch_id or '—') }}
+          {% if row.detail_unavailable %}<div class="pay-problem">Shipment details unavailable</div>{% endif %}
           {% if allocation and allocation.review %}
           <div><a class="pay-problem" href="{{ url_for('payments_page', view='review', embedded=request.args.get('embedded')) }}">Unmatched · {{ pkr(allocation.unmatched) }}</a></div>
           {% endif %}
