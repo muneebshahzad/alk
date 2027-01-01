@@ -268,8 +268,8 @@
     {% set loan = payment_dashboard.loan %}
     <div class="allocation-summary">
       <strong>DigiDokaan loan advance · {{ pkr(loan.advance) }}</strong>
-      <p>{{ pkr(loan.cheques) }} adjusted across the cheques below. Another {{ pkr(loan.invoice.adjusted) }} was applied through COD invoice {{ loan.invoice.id }} on {{ loan.invoice.date }}.</p>
-      {% if loan.cheques + loan.invoice.adjusted == loan.advance %}<p>Advance fully repaid. The loan adjustments follow the merchant ledger and can differ from the shipment allocation totals.</p>{% endif %}
+      <p>{{ pkr(loan.cheques) }} adjusted across the cheques below.</p>
+      {% if loan.cheques == loan.advance %}<p>Advance fully repaid through the 1 January settlements. The 30 December COD invoice 1526245 changed the running ledger balance.</p>{% endif %}
     </div>
     {% endif %}
     {% if payment_dashboard.allocation_totals %}

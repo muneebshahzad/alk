@@ -14,20 +14,23 @@ PAID_STATUSES = {"paid", "cleared", "completed", "disbursed", "transferred", "su
 CHEQUE_KEYS = ("cheque_no", "cheque_number", "settlement_id", "payment_id", "batch_id")
 TRACKING_KEYS = ("tracking_no", "tracking_number", "consignment_no")
 
-# December 2026 advance confirmed by the merchant. Repayments use the
-# whole-rupee merchant ledger postings, not the shipment detail estimates.
+# December 2026 advance confirmed by the merchant. The 30 December invoice
+# crossed the running balance into credit before the January cash payout.
 DIGIDOKAAN_LOAN_CHEQUE = "1798008883"
 DIGIDOKAAN_LOAN_ADVANCE = 150_000_000
 DIGIDOKAAN_LOAN_CHEQUE_OFFSETS = {
-    "1798010173": 36_752_300,
+    # The opening ledger credit of PKR 1 is separate from the loan principal.
+    "1798010173": 36_752_200,
     "1798097176": 27_973_600,
     "1798098604": 3_799_800,
     "1798433824": 35_444_600,
     "1798433825": 26_649_900,
     "1798439356": 8_072_400,
     "1798525018": 2_705_400,
+    "1798783667": 214_800,
+    "f5df242f-f45f-4962-a324-d2b141eb0ee1": 8_387_300,
 }
-DIGIDOKAAN_LOAN_INVOICE = {"id": "1526245", "date": "30 Dec 2026", "adjusted": 8_602_000}
+DIGIDOKAAN_LOAN_PARTIAL_PAYOUT = {"f5df242f-f45f-4962-a324-d2b141eb0ee1": 28_049_700}
 
 
 def record_digidokaan_loan(cheques):
@@ -41,7 +44,8 @@ def record_digidokaan_loan(cheques):
     for row in cheques:
         cheque_id = identifier(row, CHEQUE_KEYS)
         adjusted = DIGIDOKAAN_LOAN_CHEQUE_OFFSETS.get(cheque_id)
-        if adjusted and row.get("reported_amount") is not None and cents(row["reported_amount"]) == 0:
+        expected_payout = DIGIDOKAAN_LOAN_PARTIAL_PAYOUT.get(cheque_id, 0)
+        if adjusted and row.get("reported_amount") is not None and cents(row["reported_amount"]) == expected_payout:
             if cheque_id in matched:
                 continue
             row["loan_adjusted"] = adjusted
@@ -51,7 +55,6 @@ def record_digidokaan_loan(cheques):
     return {
         "advance": DIGIDOKAAN_LOAN_ADVANCE,
         "cheques": sum(matched.values()),
-        "invoice": DIGIDOKAAN_LOAN_INVOICE,
     }
 
 
