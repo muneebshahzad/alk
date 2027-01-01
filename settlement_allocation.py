@@ -15,12 +15,8 @@ CHEQUE_KEYS = ("cheque_no", "cheque_number", "settlement_id", "payment_id", "bat
 TRACKING_KEYS = ("tracking_no", "tracking_number", "consignment_no")
 
 
-def partnership_settings():
-    cutoff = date.fromisoformat(os.getenv("PARTNERSHIP_START_DATE", "2026-12-16"))
-    muneeb_share = Decimal(os.getenv("PARTNERSHIP_MUNEEB_PERCENT", "50")) / 100
-    if not muneeb_share.is_finite() or not 0 <= muneeb_share <= 1:
-        raise ValueError("PARTNERSHIP_MUNEEB_PERCENT must be between 0 and 100")
-    return cutoff, muneeb_share
+def partnership_start_date():
+    return date.fromisoformat(os.getenv("PARTNERSHIP_START_DATE", "2026-12-16"))
 
 
 def identifier(row, keys):
@@ -116,8 +112,7 @@ def proportional_cents(total, weights):
     return [part + (index in rounded_up) for index, (part, _) in enumerate(parts)]
 
 
-def allocate_cheques(cheques, lines, dates_by_reference, tracking_references, overrides, settings):
-    cutoff, new_muneeb_share = settings
+def allocate_cheques(cheques, lines, dates_by_reference, tracking_references, overrides, cutoff):
     totals = {status: dict.fromkeys(("muneeb", "split", "unmatched", "total", "difference", "cheques", "review_rows"), 0)
               for status in ("paid", "expected")}
     results = {}
@@ -147,11 +142,10 @@ def allocate_cheques(cheques, lines, dates_by_reference, tracking_references, ov
                         reason = "Conflicting Shopify order references"
                     review.append({"tracking": tracking, "reference": reference or ", ".join(sorted(references)),
                                    "amount": amount, "reason": reason})
+                elif original_date < cutoff:
+                    muneeb += amount
                 else:
-                    share = 1 if original_date < cutoff else new_muneeb_share
-                    muneeb_amount = int((Decimal(amount) * share).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-                    muneeb += muneeb_amount
-                    split += amount - muneeb_amount
+                    split += amount
         status = identifier(cheque, ("status", "settlement_status"))
         period = "paid" if status.casefold() in PAID_STATUSES else "expected"
         allocation = {"muneeb": muneeb, "split": split, "unmatched": unmatched, "total": total,

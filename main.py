@@ -105,7 +105,7 @@ from shipper_advice_state import advice_request_key, remove_acknowledged_advice
 from payment_reporting import SHIPMENT_STATUSES, charge_label, cost_breakdown, reporting_metrics, shipment_day
 from settlement_allocation import (
     CHEQUE_KEYS as ALLOCATION_CHEQUE_KEYS, TRACKING_KEYS as ALLOCATION_TRACKING_KEYS,
-    allocate_cheques, cents, order_reference, partnership_settings, settlement_lines, shopify_order_day,
+    allocate_cheques, cents, order_reference, partnership_start_date, settlement_lines, shopify_order_day,
 )
 from tracking_resolver import (
     clean_tracking_status_label,
@@ -2885,15 +2885,15 @@ async def load_cheque_allocations(client, dashboard, payments, shopify_orders):
             timestamps.update({ref: stamps[0] for ref, stamps in verified.items() if len(stamps) == 1})
     new_timestamps = {ref: stamp for ref, stamp in timestamps.items() if original_timestamps.get(ref) != stamp}
     await asyncio.to_thread(merge_app_setting_json_object, SETTLEMENT_ORDER_DATES_KEY, new_timestamps)
-    settings = partnership_settings()
+    cutoff = partnership_start_date()
     allocations, totals = allocate_cheques(
         dashboard["cheques"], lines, {ref: shopify_order_day(stamp) for ref, stamp in timestamps.items()},
-        tracking_refs, overrides, settings,
+        tracking_refs, overrides, cutoff,
     )
     for cheque in dashboard["cheques"]:
         cheque["allocation"] = allocations.get(_payment_identifier(cheque, ALLOCATION_CHEQUE_KEYS).casefold())
     dashboard["allocation_totals"] = totals
-    dashboard["partnership"] = {"start": settings[0].isoformat(), "muneeb_percent": format(settings[1] * 100, "f")}
+    dashboard["partnership"] = {"start": cutoff.isoformat()}
 
 
 async def load_payment_dashboard():
@@ -2942,6 +2942,12 @@ def refresh_payment_dashboard():
             except (TypeError, ValueError):
                 cached = {}
             if isinstance(cached, dict) and cached.get("refreshed_at") and cached.get("shipments"):
+                if "muneeb_percent" in (cached.get("partnership") or {}):
+                    # Keep the saved ledger available while recalculating its allocations.
+                    cached.pop("allocation_totals", None)
+                    cached.pop("partnership", None)
+                    for cheque in cached["cheques"]:
+                        cheque.pop("allocation", None)
                 with payment_refresh_lock:
                     payment_refresh_state["dashboard"] = cached
         dashboard = asyncio.run(load_payment_dashboard())

@@ -1,6 +1,5 @@
 import unittest
 from datetime import date
-from decimal import Decimal
 
 from settlement_allocation import allocate_cheques, settlement_lines, shopify_order_day
 
@@ -11,15 +10,15 @@ def cod(tracking, reference, amount, **extra):
 
 
 class SettlementAllocationTests(unittest.TestCase):
-    def allocate(self, cheques, ledger=None, overrides=None, percent="0.50"):
+    def allocate(self, cheques, ledger=None, overrides=None):
         dates = {
-            "14": shopify_order_day("2026-12-14T12:00:00+05:00"),
+            "14": shopify_order_day("2026-12-15T18:59:59Z"),
             "16": shopify_order_day("2026-12-15T19:00:00Z"),
             "17": shopify_order_day("2026-12-17T12:00:00+05:00"),
         }
         lines = settlement_lines(cheques, ledger or {})
         return allocate_cheques(cheques, lines, dates, {}, overrides or {},
-                                (date(2026, 12, 16), Decimal(percent)))
+                                date(2026, 12, 16))
 
     def cheque(self, key, amount, lines, status="Paid"):
         return {"cheque_no": key, "amount": amount, "status": status,
@@ -33,7 +32,7 @@ class SettlementAllocationTests(unittest.TestCase):
         january["cheque_date"] = "09 Jan 2027"
         results, totals = self.allocate([old, new, mixed, january])
         self.assertEqual([(results[k]["muneeb"], results[k]["split"]) for k in results],
-                         [(2000000, 0), (1500000, 1500000), (4000000, 2000000), (500000, 500000)])
+                         [(2000000, 0), (0, 3000000), (2000000, 4000000), (0, 1000000)])
         self.assertEqual(totals["paid"]["difference"], 0)
 
     def test_deductions_net_partial_cheques_and_duplicate_source_rows(self):
@@ -41,8 +40,8 @@ class SettlementAllocationTests(unittest.TestCase):
         deduction = {"tracking_no": "A", "payment_type": "WHT SALES TAX", "sub_amount": 75}
         first = self.cheque("part1", 1200, [line, line.copy(), deduction, cod("B", "16", 500)])
         second = self.cheque("part2", 100, [cod("A", "14", 100)])
-        results, totals = self.allocate([first, second, first], {"data": [{**line, "cheque_no": "part1"}]}, percent="0.60")
-        self.assertEqual(results["part1"]["muneeb"], 100000)
+        results, totals = self.allocate([first, second, first], {"data": [{**line, "cheque_no": "part1"}]})
+        self.assertEqual(results["part1"]["muneeb"], 70000)
         self.assertEqual(results["part2"]["muneeb"], 10000)
         self.assertEqual(totals["paid"]["total"], 130000)
         self.assertEqual(totals["paid"]["cheques"], 2)
@@ -72,5 +71,5 @@ class SettlementAllocationTests(unittest.TestCase):
             cod("B", "16", 50),
         ])
         results, _ = self.allocate([cheque])
-        self.assertEqual(results["net"]["muneeb"], 12500)
-        self.assertEqual(results["net"]["split"], 2500)
+        self.assertEqual(results["net"]["muneeb"], 10000)
+        self.assertEqual(results["net"]["split"], 5000)

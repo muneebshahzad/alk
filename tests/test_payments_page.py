@@ -23,7 +23,7 @@ class PaymentsPageTests(unittest.TestCase):
         }}
         dashboard = {"cards": [], "shipments": [], "cheques": [cheque],
                      "allocation_totals": {"paid": paid, "expected": dict.fromkeys(paid, 0)},
-                     "partnership": {"start": "2026-12-16", "muneeb_percent": "50"}}
+                     "partnership": {"start": "2026-12-16"}}
         state = {"dashboard": dashboard, "running": False, "error": "", "retry_at": float("inf")}
         with patch.object(main, "payment_refresh_state", state):
             client = admin_client()

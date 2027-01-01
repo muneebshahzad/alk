@@ -266,7 +266,7 @@
     <div class="pay-panel-body" id="payment-cheques-body">
     {% if payment_dashboard.allocation_totals %}
     <div class="allocation-summary">
-      <p>Shopify orders created from {{ payment_dashboard.partnership.start }} in Asia/Karachi use a {{ payment_dashboard.partnership.muneeb_percent }}% Muneeb share. Earlier orders allocate 100% to Muneeb.</p>
+      <p>Shopify orders created from {{ payment_dashboard.partnership.start }} (Pakistan time) go entirely to Split Share. Earlier orders go entirely to Muneeb’s Share.</p>
       <table aria-label="Partner allocation reconciliation">
         <thead><tr><th>Allocation</th><th class="share-muneeb">Muneeb’s Share</th><th class="share-split">Split Share</th><th>Unmatched</th><th>Total cheque amount</th><th>Reconciliation difference</th></tr></thead>
         <tbody>
