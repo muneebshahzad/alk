@@ -49,6 +49,10 @@ def record_digidokaan_loan(cheques):
             if cheque_id in matched:
                 continue
             row["loan_adjusted"] = adjusted
+            if expected_payout:
+                shipment_net = sum(group["net"] for group in shipment_net_basis(ledger_rows(row.get("shipments"))))
+                if shipment_net == expected_payout + adjusted:
+                    row["net_before_loan"] = shipment_net
             matched[cheque_id] = adjusted
         records.append(row)
     cheques[:] = records
@@ -163,7 +167,9 @@ def allocate_cheques(cheques, lines, dates_by_reference, tracking_references, ov
         cheque_id = identifier(cheque, CHEQUE_KEYS).casefold()
         if not cheque_id or cheque_id in results or cheque.get("loan_advance"):
             continue
-        total = cents(cheque.get("amount") or cheque.get("cheque_amount") or cheque.get("settlement_amount"))
+        total = cheque.get("net_before_loan") or cents(
+            cheque.get("amount") or cheque.get("cheque_amount") or cheque.get("settlement_amount")
+        )
         groups = [group for group in shipment_net_basis(lines.get(cheque_id, [])) if group["net"]]
         review = []
         muneeb = split = unmatched = 0

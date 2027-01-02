@@ -3069,7 +3069,7 @@ def export_payments_cheques():
     writer = csv.writer(output)
     writer.writerow(["Cheque / Settlement", "Date", "Original amount (PKR)", "Muneeb's Share (PKR)",
                      "Split Share (PKR)", "Unmatched (PKR)", "Reconciliation difference (PKR)", "Status", "Allocation",
-                     "Loan adjustment (PKR)"])
+                     "Loan adjustment (PKR)", "Reported cheque amount (PKR)"])
     def safe_cell(value):
         text = str(value or "")
         return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
@@ -3080,7 +3080,7 @@ def export_payments_cheques():
         cheque_date = safe_cell(_payment_identifier(cheque, ("cheque_date", "settlement_date", "payment_date", "created_at")))
         if cheque.get("loan_advance"):
             writer.writerow([cheque_id, cheque_date, f'{cheque["loan_advance"] / 100:.2f}', "", "", "", "",
-                             "Disbursed", "Loan advance", ""])
+                             "Disbursed", "Loan advance", "", f'{cheque["loan_advance"] / 100:.2f}'])
             continue
         if not allocation:
             continue
@@ -3090,6 +3090,7 @@ def export_payments_cheques():
             safe_cell(_payment_identifier(cheque, ("status", "settlement_status"))),
             "Loan offset" if cheque.get("loan_adjusted") else ("Received" if allocation["period"] == "paid" else "Expected"),
             f'{cheque["loan_adjusted"] / 100:.2f}' if cheque.get("loan_adjusted") else "",
+            f'{cents(cheque["reported_amount"]) / 100:.2f}' if cheque.get("reported_amount") is not None else "",
         ])
     return output.getvalue(), 200, {
         "Content-Type": "text/csv; charset=utf-8",

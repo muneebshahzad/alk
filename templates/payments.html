@@ -304,9 +304,19 @@
           {% endif %}
         </td>
         <td data-label="Date">{{ row.cheque_date or row.settlement_date or row.payment_date or row.created_at or '—' }}</td>
-        <td data-label="Amount" class="money">{% if row.reported_amount is defined and row.reported_amount is not none and row.reported_amount != '' %}PKR {{ row.reported_amount|format_currency }}{% elif row.amount %}PKR {{ row.amount|format_currency }} <span class="muted">estimated</span>{% else %}Unavailable{% endif %}</td>
+        <td data-label="Amount" class="money">
+          {% if row.net_before_loan %}
+          {{ pkr(row.net_before_loan) }} <span class="muted">net settlement</span>
+          <div class="muted">Cash paid · PKR {{ row.reported_amount|format_currency }}</div>
+          {% elif row.reported_amount is defined and row.reported_amount is not none and row.reported_amount != '' %}PKR {{ row.reported_amount|format_currency }}{% elif row.amount %}PKR {{ row.amount|format_currency }} <span class="muted">estimated</span>{% else %}Unavailable{% endif %}
+        </td>
         <td data-label="Muneeb’s Share" class="money share-muneeb" data-share="muneeb" data-cents="{{ allocation.muneeb if allocation else '' }}">{% if allocation %}PKR {{ (allocation.muneeb / 100)|format_currency }}{% else %}—{% endif %}</td>
-        <td data-label="Split Share" class="money share-split" data-share="split" data-cents="{{ allocation.split if allocation else '' }}">{% if allocation %}PKR {{ (allocation.split / 100)|format_currency }}{% else %}—{% endif %}</td>
+        <td data-label="Split Share" class="money share-split" data-share="split" data-cents="{{ allocation.split if allocation else '' }}">
+          {% if allocation %}{{ pkr(allocation.split) }}{% else %}—{% endif %}
+          {% if row.net_before_loan and allocation and allocation.split == row.net_before_loan and not allocation.muneeb and not allocation.unmatched %}
+          <div class="muted">Includes {{ pkr(row.loan_adjusted) }} loan repayment</div>
+          {% endif %}
+        </td>
         <td data-label="Status"><span class="status {% if (allocation and allocation.period == 'paid') or (not allocation and cheque_status in ['paid', 'cleared', 'completed', 'disbursed', 'transferred', 'success']) %}paid{% else %}pending{% endif %}">{{ row.status or row.settlement_status or 'Ready for payment' }}</span>{% if allocation and allocation.period == 'expected' %}<div class="muted">Expected allocation</div>{% endif %}</td>
       </tr>{% endfor %}
     </tbody></table></div>

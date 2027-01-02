@@ -70,7 +70,8 @@ class SettlementAllocationTests(unittest.TestCase):
         advance = {**self.cheque("1798008883", 1500000, []), "reported_amount": 1500000}
         partial_payout = "f5df242f-f45f-4962-a324-d2b141eb0ee1"
         cheques = [advance, *(
-            {**self.cheque(key, 100, [cod(key, "16", 100)]),
+            {**self.cheque(key, 280497 if key == partial_payout else 100,
+                           [cod(key, "16", 364370 if key == partial_payout else 100)]),
              "reported_amount": 280497 if key == partial_payout else 0}
             for key in DIGIDOKAAN_LOAN_CHEQUE_OFFSETS
         )]
@@ -86,8 +87,9 @@ class SettlementAllocationTests(unittest.TestCase):
         self.assertNotIn("loan_adjusted", unrelated)
         results, totals = self.allocate(cheques)
         self.assertNotIn(advance["cheque_no"], results)
+        self.assertEqual(results[partial_payout]["split"], 36437000)
         self.assertEqual(totals["paid"]["unmatched"], 0)
-        self.assertEqual(totals["paid"]["split"], (900 + 2148) * 100)
+        self.assertEqual(totals["paid"]["split"], (364370 + 800 + 2148) * 100)
 
     def test_explicit_net_settlement_is_not_deducted_again(self):
         cheque = self.cheque("net", 150, [
